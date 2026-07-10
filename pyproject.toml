@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Hourly cybersecurity intel digest: fetch feeds, dedupe, synthesize with an LLM, post to Slack"
 requires-python = ">=3.11"
 dependencies = [
-    "httpx>=0.27",
+    "httpx[http2]>=0.27",
     "feedparser>=6.0.11",
     "beautifulsoup4>=4.12",
     "pyyaml>=6.0",

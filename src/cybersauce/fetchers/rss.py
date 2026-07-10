@@ -1,6 +1,7 @@
 """RSS/Atom fetcher — the workhorse behind rss, mastodon, and reddit types."""
 from __future__ import annotations
 
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 import feedparser
@@ -63,6 +64,21 @@ def fetch_url(url: str, source_name: str, config: Config, timeout: float = 10) -
     return parse_feed_bytes(resp.content, source_name, config.lookback_hours)
 
 
+def fetch_url_via_curl(url: str, source_name: str, config: Config) -> list[Item]:
+    """Some CDNs (e.g. Akamai on cisa.gov) 403 Python's TLS fingerprint but
+    accept real curl. Sources opt in with `curl: true`."""
+    result = subprocess.run(
+        ["curl", "-sL", "--max-time", "15", "-A", fetchers.UA, url],
+        capture_output=True,
+        timeout=20,
+    )
+    if result.returncode != 0 or not result.stdout:
+        raise RuntimeError(f"curl failed (rc={result.returncode})")
+    return parse_feed_bytes(result.stdout, source_name, config.lookback_hours)
+
+
 @fetchers.fetcher("rss")
 def fetch(source: Source, config: Config) -> list[Item]:
+    if source.extra.get("curl"):
+        return fetch_url_via_curl(source.url, source.name, config)
     return fetch_url(source.url, source.name, config)

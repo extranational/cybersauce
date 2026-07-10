@@ -22,7 +22,7 @@ sources:
   - name: CyberScoop
     url: https://www.cyberscoop.com/feed
   - name: Dark Reading
-    url: https://www.darkreading.com/rss_simple.asp
+    url: https://www.darkreading.com/rss.xml  # old /rss_simple.asp is 403
   - name: Cybersecurity Dive
     url: https://www.cybersecuritydive.com/feeds/news/
   - name: 404 Media
@@ -40,7 +40,7 @@ sources:
   - name: Google Project Zero
     url: https://googleprojectzero.blogspot.com/feeds/posts/default
   - name: Recorded Future
-    url: https://www.recordedfuture.com/category/cyber/feed/
+    url: https://www.recordedfuture.com/feed  # /category/cyber/feed/ is 404
   - name: Check Point Research
     url: https://research.checkpoint.com/feed
   - name: Avast Threat Labs
@@ -55,10 +55,13 @@ sources:
     url: https://securelist.com/feed/
   - name: SentinelOne Blog
     url: https://www.sentinelone.com/blog/feed/
+  # cisa.gov's Akamai CDN 403s Python's TLS fingerprint; curl works
   - name: CISA Advisories
     url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+    curl: true
   - name: CISA News
     url: https://www.cisa.gov/news.xml
+    curl: true
   - name: CERT/CC Vulnerability Notes
     url: https://www.kb.cert.org/vulfeed/
   - name: Zero Day Initiative
@@ -79,8 +82,10 @@ sources:
     url: https://www.cisecurity.org/feed/advisories
   - name: Cloudflare Blog
     url: https://blog.cloudflare.com/rss/
+  # lawfaremedia.org bot-walls everything (403 even with a browser UA, 2026-07-09)
   - name: Lawfare Cybersecurity
     url: https://www.lawfareblog.com/taxonomy/term/5798/all/feed
+    enabled: false
   - name: Cryptography Engineering
     url: https://blog.cryptographyengineering.com/feed
   - name: Almost Secure (Palant)
@@ -88,7 +93,7 @@ sources:
   - name: API Security News
     url: https://apisecurity.io/feed/index.xml
   - name: Blockchain Threat Intel
-    url: https://newsletter.blockthreat.io/feed
+    url: https://blockthreat.com/rss/  # newsletter.blockthreat.io/feed now serves HTML
   - name: DarknetLive
     url: https://darknetlive.com/rss
   - name: NIST Cybersecurity Insights
@@ -107,9 +112,12 @@ sources:
     url: https://grahamcluley.com/feed/
 
   # ── Custom scrapers ────────────────────────────────────────────────────────
+  # Cloudflare-challenged from this network (403 for httpx AND curl, 2026-07-09);
+  # worked from the Manus sandbox IP. Re-enable if the network situation changes.
   - name: Tenable Connect Vulnerability Watch
     type: tenable_connect
     url: https://connect.tenable.com/category/news-you-need/discussions/vulnerability-watch
+    enabled: false
 
   # ── Mastodon (fetched as {profile}.rss) ────────────────────────────────────
   - name: "@briankrebs@infosec.exchange"
