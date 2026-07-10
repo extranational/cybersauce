@@ -1,0 +1,25 @@
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "type": "messages",
+    "list_item_type": "message",
+    "size": 2,
+    "items": [
+      {
+        "id": "12345",
+        "subject": "CVE-2026-1234: Critical RCE in ExampleServer",
+        "post_time": "2026-07-09T08:15:00-04:00",
+        "view_href": "https://connect.tenable.com/discussions/vulnerability-watch/cve-2026-1234/12345",
+        "body": "<p>A critical remote code execution flaw affecting <strong>ExampleServer 3.x</strong>. Patch now.</p>"
+      },
+      {
+        "id": "12300",
+        "subject": "Vulnerability Watch weekly roundup",
+        "post_time": "2020-01-01T00:00:00-04:00",
+        "view_href": "https://connect.tenable.com/discussions/vulnerability-watch/roundup/12300",
+        "body": "<p>Old post outside any reasonable lookback.</p>"
+      }
+    ]
+  }
+}
