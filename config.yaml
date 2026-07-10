@@ -1,0 +1,22 @@
+# CyberSauce runtime configuration. Secrets live in .env, not here.
+
+# Slack channel to post digests to (#digests on example.slack.com)
+slack_channel: "C0123456789"
+
+# LLM via OpenRouter (any OpenRouter model id works here)
+model: "openai/gpt-4.1-mini"
+base_url: "https://openrouter.ai/api/v1"
+
+# Only items published within this window are considered (dedupe catches overlap)
+lookback_hours: 6
+
+# Timezone used for the report timestamp
+timezone: "America/Los_Angeles"
+
+# X/Twitter via Nitter is best-effort; leave disabled until instance rotation proves out.
+# When disabled, nitter-type sources are skipped even if individually enabled.
+nitter_enabled: false
+nitter_instances:
+  - nitter.net
+  - nitter.poast.org
+  - nitter.privacydev.net

@@ -1,0 +1,233 @@
+# CyberSauce sources. Drop in new entries here; discovery-accepted sources are
+# merged in from state/discovered.json automatically.
+#
+# Entry shape:
+#   - name: Unique Display Name     (required)
+#     type: rss | mastodon | reddit | nitter | tenable_connect   (default rss)
+#     url: https://...              (rss: feed URL; mastodon: profile URL)
+#     enabled: true                 (default true)
+#     handle: SomeHandle            (nitter only)
+#     subreddit: netsec             (reddit only)
+
+sources:
+  # ── RSS feeds ──────────────────────────────────────────────────────────────
+  - name: BleepingComputer
+    url: https://www.bleepingcomputer.com/feed/
+  - name: Krebs on Security
+    url: https://krebsonsecurity.com/feed/
+  - name: The Hacker News
+    url: https://feeds.feedburner.com/TheHackersNews
+  - name: SecurityWeek
+    url: https://www.securityweek.com/feed/
+  - name: CyberScoop
+    url: https://www.cyberscoop.com/feed
+  - name: Dark Reading
+    url: https://www.darkreading.com/rss_simple.asp
+  - name: Cybersecurity Dive
+    url: https://www.cybersecuritydive.com/feeds/news/
+  - name: 404 Media
+    url: https://www.404media.co/rss
+  - name: Cisco Talos
+    url: https://feeds.feedburner.com/feedburner/Talos
+  - name: SANS ISC
+    url: https://isc.sans.edu/rssfeed_full.xml
+  - name: Schneier on Security
+    url: https://www.schneier.com/feed/atom/
+  - name: Risky Business News
+    url: https://risky.biz/feeds/risky-business-news/
+  - name: The DFIR Report
+    url: https://thedfirreport.com/feed/
+  - name: Google Project Zero
+    url: https://googleprojectzero.blogspot.com/feeds/posts/default
+  - name: Recorded Future
+    url: https://www.recordedfuture.com/category/cyber/feed/
+  - name: Check Point Research
+    url: https://research.checkpoint.com/feed
+  - name: Avast Threat Labs
+    url: https://decoded.avast.io/feed/
+  - name: CrowdStrike Blog
+    url: https://www.crowdstrike.com/blog/feed
+  - name: ESET Research
+    url: https://www.welivesecurity.com/feed/
+  - name: Palo Alto Unit 42
+    url: https://unit42.paloaltonetworks.com/feed/
+  - name: Securelist (Kaspersky)
+    url: https://securelist.com/feed/
+  - name: SentinelOne Blog
+    url: https://www.sentinelone.com/blog/feed/
+  - name: CISA Advisories
+    url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+  - name: CISA News
+    url: https://www.cisa.gov/news.xml
+  - name: CERT/CC Vulnerability Notes
+    url: https://www.kb.cert.org/vulfeed/
+  - name: Zero Day Initiative
+    url: https://www.zerodayinitiative.com/rss/published/
+  - name: Tenable Cyber Exposure
+    url: https://www.tenable.com/blog/cyber-exposure-alerts/feed
+  - name: CVE ThreatInt
+    url: https://cve.threatint.com/rss/new
+  - name: AWS Security Blog
+    url: https://aws.amazon.com/blogs/security/feed/
+  - name: Microsoft Security Blog
+    url: https://www.microsoft.com/en-us/security/blog/feed/
+  - name: Akamai Blog
+    url: https://feeds.feedburner.com/akamai/blog
+  - name: Imperva Blog
+    url: https://www.imperva.com/blog/feed/
+  - name: CIS Advisories
+    url: https://www.cisecurity.org/feed/advisories
+  - name: Cloudflare Blog
+    url: https://blog.cloudflare.com/rss/
+  - name: Lawfare Cybersecurity
+    url: https://www.lawfareblog.com/taxonomy/term/5798/all/feed
+  - name: Cryptography Engineering
+    url: https://blog.cryptographyengineering.com/feed
+  - name: Almost Secure (Palant)
+    url: https://palant.info/rss.xml
+  - name: API Security News
+    url: https://apisecurity.io/feed/index.xml
+  - name: Blockchain Threat Intel
+    url: https://newsletter.blockthreat.io/feed
+  - name: DarknetLive
+    url: https://darknetlive.com/rss
+  - name: NIST Cybersecurity Insights
+    url: https://www.nist.gov/blogs/cybersecurity-insights/rss.xml
+  - name: arXiv cs.CR
+    url: https://export.arxiv.org/rss/cs.CR/
+  - name: Bishop Fox Blog
+    url: https://bishopfox.com/feeds/blog.rss
+  - name: Sam Curry Blog
+    url: https://samcurry.net/feed.rss
+  - name: Compass Security
+    url: https://blog.compass-security.com/feed/
+  - name: Cyber Defence Blue/Purple
+    url: https://bluepurple.substack.com/feed
+  - name: Graham Cluley
+    url: https://grahamcluley.com/feed/
+
+  # ── Custom scrapers ────────────────────────────────────────────────────────
+  - name: Tenable Connect Vulnerability Watch
+    type: tenable_connect
+    url: https://connect.tenable.com/category/news-you-need/discussions/vulnerability-watch
+
+  # ── Mastodon (fetched as {profile}.rss) ────────────────────────────────────
+  - name: "@briankrebs@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@briankrebs
+  - name: "@GossiTheDog@cyberplace.social"
+    type: mastodon
+    url: https://cyberplace.social/@GossiTheDog
+  - name: "@SwiftOnSecurity@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@SwiftOnSecurity
+  - name: "@campuscodi@mastodon.social"
+    type: mastodon
+    url: https://mastodon.social/@campuscodi
+  - name: "@troyhunt@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@troyhunt
+  - name: "@thegrugq@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@thegrugq
+  - name: "@ESETresearch@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@ESETresearch
+  - name: "@riskybusiness@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@riskybusiness
+  - name: "@dangoodin@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@dangoodin
+  - name: "@kimzetter@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@kimzetter
+  - name: "@alperovitch@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@alperovitch
+  - name: "@metacurity@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@metacurity
+  - name: "@malwaretech@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@malwaretech
+  - name: "@zackwhittaker@mastodon.social"
+    type: mastodon
+    url: https://mastodon.social/@zackwhittaker
+  - name: "@agreenberg@infosec.exchange"
+    type: mastodon
+    url: https://infosec.exchange/@agreenberg
+
+  # ── Reddit ─────────────────────────────────────────────────────────────────
+  - name: r/netsec
+    type: reddit
+    subreddit: netsec
+  - name: r/cybersecurity
+    type: reddit
+    subreddit: cybersecurity
+
+  # ── X via Nitter (best-effort; also gated by nitter_enabled in config.yaml) ─
+  - name: "@GossiTheDog (X)"
+    type: nitter
+    handle: GossiTheDog
+    enabled: false
+  - name: "@campuscodi (X)"
+    type: nitter
+    handle: campuscodi
+    enabled: false
+  - name: "@briankrebs (X)"
+    type: nitter
+    handle: briankrebs
+    enabled: false
+  - name: "@troyhunt (X)"
+    type: nitter
+    handle: troyhunt
+    enabled: false
+  - name: "@SwiftOnSecurity (X)"
+    type: nitter
+    handle: SwiftOnSecurity
+    enabled: false
+  - name: "@vxunderground (X)"
+    type: nitter
+    handle: vxunderground
+    enabled: false
+  - name: "@TheDFIRReport (X)"
+    type: nitter
+    handle: TheDFIRReport
+    enabled: false
+  - name: "@MsftSecIntel (X)"
+    type: nitter
+    handle: MsftSecIntel
+    enabled: false
+  - name: "@ESETresearch (X)"
+    type: nitter
+    handle: ESETresearch
+    enabled: false
+  - name: "@Mandiant (X)"
+    type: nitter
+    handle: Mandiant
+    enabled: false
+  - name: "@ShadowChasing1 (X)"
+    type: nitter
+    handle: ShadowChasing1
+    enabled: false
+  - name: "@malwrhunterteam (X)"
+    type: nitter
+    handle: malwrhunterteam
+    enabled: false
+  - name: "@Unit42_Intel (X)"
+    type: nitter
+    handle: Unit42_Intel
+    enabled: false
+  - name: "@NVDBot (X)"
+    type: nitter
+    handle: NVDBot
+    enabled: false
+  - name: "@CVEnew (X)"
+    type: nitter
+    handle: CVEnew
+    enabled: false
+  - name: "@hackerfantastic (X)"
+    type: nitter
+    handle: hackerfantastic
+    enabled: false
