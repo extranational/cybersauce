@@ -108,3 +108,35 @@ def test_parse_response_malformed_json():
 def test_parse_response_sentinel():
     report, verdicts = parse_response('NO_RELEVANT_ITEMS\n```json\n{"verdicts": []}\n```')
     assert report == "NO_RELEVANT_ITEMS" and verdicts == []
+
+
+def test_parse_response_truncated_fence_stripped():
+    # max_tokens cutoff mid-JSON: no closing fence at all. The garbage must
+    # never reach the posted report.
+    text = (
+        "🔐 *CyberSauce Intel*\nreport body here\n\n"
+        '```json\n{"verdicts": [{"url": "https://a.example", "verdict": "accept", "reason": "cut off mid-str'
+    )
+    report, verdicts = parse_response(text)
+    assert report == "🔐 *CyberSauce Intel*\nreport body here"
+    assert verdicts == []
+    assert "```" not in report
+
+
+def test_no_candidates_renders_absent_not_blank_placeholder():
+    template = load_template(ROOT)
+    context = build_context(
+        items=[make_item(1)],
+        errors=[],
+        candidates=[],
+        skipped_count=0,
+        source_count=80,
+        config=make_config(),
+        now=datetime(2026, 7, 9, 20, 5, tzinfo=timezone.utc),
+    )
+    rendered = render(template, context)
+    # The instructions always name the section generically; what must be
+    # absent is the actual candidates_block content (the list itself).
+    assert "judge each in your verdicts block" not in rendered
+    assert "sighted in:" not in rendered
+    assert '{"verdicts": []}' in rendered  # fallback instruction text still present

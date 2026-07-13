@@ -50,10 +50,12 @@ INSTRUCTIONS:
 
 Keep the report under 3800 characters. If there are no genuinely relevant items after applying the relevance filter, use the exact string NO_RELEVANT_ITEMS as the entire report body.
 
-FINALLY — after the report body, output a fenced code block tagged `json` containing your verdict on each proposed new source listed above (if any):
+FINALLY — after the report body, output a fenced code block tagged `json` with your verdict on each candidate under "PROPOSED NEW SOURCES" above, and nothing else:
 
 ```json
 {"verdicts": [{"url": "<candidate url>", "verdict": "accept" | "reject", "reason": "<short reason>"}]}
 ```
 
-Accept a proposed source only if it is a credible, active publisher of technical cybersecurity intelligence (researcher, vendor research team, incident tracker). Reject aggregator spam, marketing accounts, general-news outlets, and anything you cannot vouch for. If no sources are proposed, output the block with an empty list.
+Only include a URL if it appears explicitly under "PROPOSED NEW SOURCES" above. The sources named in NEW FEED ITEMS (e.g. BleepingComputer, Tenable, The Hacker News) are existing, already-configured feeds — never verdict on them, they are not candidates. If the "PROPOSED NEW SOURCES" section is absent, output exactly `{"verdicts": []}` and stop; do not invent candidates.
+
+Accept a proposed source only if it is a credible, active publisher of technical cybersecurity intelligence (researcher, vendor research team, incident tracker). Reject aggregator spam, marketing accounts, general-news outlets, and anything you cannot vouch for.
