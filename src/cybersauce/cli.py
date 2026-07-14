@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 from cybersauce import store
 from cybersauce.config import ConfigError, load_config, load_sources
 from cybersauce.models import Config, Source
+from cybersauce.workers import curate as curate_worker
 from cybersauce.workers import discover as discover_worker
 from cybersauce.workers import fetch as fetch_worker
 from cybersauce.workers import report as report_worker
@@ -68,6 +69,19 @@ def main() -> int:
     inbox_add_p = inbox_sub.add_parser("add", help="drop a URL / domain / handle")
     inbox_add_p.add_argument("text", help="e.g. https://blog.example, r/blueteamsec, @handle")
 
+    curate_p = sub.add_parser("curate", help="evaluate pending candidates -> verdicts")
+    curate_p.add_argument(
+        "--dry-run", action="store_true", help="print metrics + would-be verdicts; persist nothing"
+    )
+
+    cand_p = sub.add_parser("candidates", help="the human confirm gate")
+    cand_sub = cand_p.add_subparsers(dest="candidates_command", required=True)
+    cand_sub.add_parser("list", help="show candidates awaiting confirmation")
+    approve_p = cand_sub.add_parser("approve", help="enable an approved candidate")
+    approve_p.add_argument("id", type=int)
+    reject_p = cand_sub.add_parser("reject", help="reject a candidate")
+    reject_p.add_argument("id", type=int)
+
     args = parser.parse_args()
     load_dotenv(args.root / ".env")
 
@@ -90,6 +104,10 @@ def main() -> int:
             drop_id = store.add_inbox_drop(conn, args.text)
             print(f"inbox drop #{drop_id} recorded; the next discover run will process it")
             return EXIT_OK
+        if args.command == "curate":
+            return curate_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "candidates":
+            return cmd_candidates(conn, args)
         return cmd_run(sources, config, conn, dry_run=args.dry_run)
     finally:
         conn.close()
@@ -111,6 +129,34 @@ def cmd_fetch(
 
     summary = fetch_worker.run(sources, config, conn)
     print(fetch_worker.health_table(sources, config, summary))
+    return EXIT_OK
+
+
+def cmd_candidates(conn, args) -> int:
+    if args.candidates_command == "list":
+        rows = store.candidates_by_status(conn, "pending", "approved", "accepted")
+        if not rows:
+            print("no candidates")
+            return EXIT_OK
+        for r in rows:
+            reason = f" — {r['verdict_reason']}" if r["verdict_reason"] else ""
+            print(f"#{r['id']:<4} {r['status']:9s} [{r['kind']}] {r['handle']} ({r['url']}){reason}")
+        print("\napprove with: cybersauce candidates approve <id>")
+        return EXIT_OK
+
+    accept = args.candidates_command == "approve"
+    try:
+        row = store.gate_candidate(conn, args.id, accept=accept)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    if accept:
+        print(
+            f"accepted [{row['kind']}] {row['handle']} — it joins the source list"
+            " on the next run"
+        )
+    else:
+        print(f"rejected [{row['kind']}] {row['handle']}")
     return EXIT_OK
 
 
