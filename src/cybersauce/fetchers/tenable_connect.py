@@ -73,17 +73,12 @@ def parse_messages(data: dict, source_name: str, lookback_hours: int) -> list[It
 
 
 @fetchers.fetcher("tenable_connect")
-def fetch(source: Source, config: Config) -> list[Item]:
-    headers = {"User-Agent": fetchers.UA}
-    page = httpx.get(source.url, follow_redirects=True, timeout=10, headers=headers)
+async def fetch(source: Source, config: Config, client: httpx.AsyncClient) -> list[Item]:
+    page = await client.get(source.url, timeout=10)
     page.raise_for_status()
     token = extract_token(page.text)
 
     api_url = f"https://connect.tenable.com/api/2.0/search?q={quote(LIQL_QUERY)}"
-    resp = httpx.get(
-        api_url,
-        timeout=10,
-        headers={**headers, "Authorization": token},
-    )
+    resp = await client.get(api_url, timeout=10, headers={"Authorization": token})
     resp.raise_for_status()
     return parse_messages(resp.json(), source.name, config.lookback_hours)

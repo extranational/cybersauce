@@ -18,7 +18,7 @@ dependencies = [
 cybersauce = "cybersauce.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24"]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,3 +29,4 @@ packages = ["src/cybersauce"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"

@@ -1,4 +1,4 @@
-"""Core data types shared across the pipeline."""
+"""Core data types shared across the workers."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,6 +6,10 @@ from datetime import datetime
 from pathlib import Path
 
 SOURCE_TYPES = {"rss", "mastodon", "reddit", "nitter", "tenable_connect"}
+
+# Platform kinds an Observation may carry. Twitter and bluesky candidates can
+# be accepted before a fetcher exists — they merge parked-disabled.
+PLATFORM_KINDS = {"rss", "reddit", "twitter", "mastodon", "bluesky"}
 
 
 @dataclass
@@ -31,13 +35,15 @@ class Source:
 
 
 @dataclass
-class Candidate:
-    kind: str  # "twitter" | "reddit" | "rss"
+class Observation:
+    """One piece of evidence that a potential source exists, emitted by a
+    discovery adapter. Merged into candidates after screening."""
+    kind: str        # one of PLATFORM_KINDS
     handle: str
-    url: str
-    sightings: list[str] = field(default_factory=list)  # distinct article URLs
-    first_seen: str = ""
-    status: str = "seen"  # seen | pending | accepted | rejected
+    url: str         # canonical URL for the candidate
+    provenance: str  # adapter name family: link | inbox | graph | endorsement
+    evidence: str    # one human-readable line, e.g. "linked from <article url>"
+    weight: float = 1.0
 
 
 @dataclass
@@ -50,3 +56,11 @@ class Config:
     timezone: str
     nitter_enabled: bool
     nitter_instances: list[str]
+    report_freshness_hours: int = 48
+    items_retention_days: int = 90
+    # Per-adapter blocks, e.g. {"link_extraction": {"enabled": True,
+    # "min_sightings": 2}, "inbox": {"enabled": True}}
+    discovery: dict = field(default_factory=dict)
+    # {"max_per_run": 10, "history_days": 30, "title_similarity": 0.6,
+    #  "model": optional override}
+    curation: dict = field(default_factory=dict)

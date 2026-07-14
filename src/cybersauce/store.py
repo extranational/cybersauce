@@ -1,0 +1,541 @@
+"""SQLite state store: single database, WAL mode, all persistent state.
+
+Trust boundary convention: ingesters insert rows with status='raw'; only the
+security screen (cybersauce.screen) may promote rows to 'vetted' or
+'quarantined'. The promote functions are module-private here (underscore
+names, imported only by screen/) — consumers read vetted rows through the
+public selectors below and have no write path to `status`.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from cybersauce.models import Item
+from cybersauce.pipeline.dedupe import item_key
+
+DB_FILE = "cybersauce.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+    key         TEXT PRIMARY KEY,
+    source      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    link        TEXT NOT NULL DEFAULT '',
+    summary     TEXT NOT NULL DEFAULT '',
+    raw_html    TEXT NOT NULL DEFAULT '',
+    published   TEXT,                             -- ISO-8601 UTC or NULL
+    first_seen  TEXT NOT NULL,                    -- ISO-8601 UTC
+    status      TEXT NOT NULL DEFAULT 'raw',      -- raw|vetted|quarantined
+    disposition TEXT NOT NULL DEFAULT 'pending'   -- pending|reported|expired
+);
+CREATE INDEX IF NOT EXISTS idx_items_report
+    ON items (status, disposition, first_seen);
+
+CREATE TABLE IF NOT EXISTS candidates (
+    id             INTEGER PRIMARY KEY,
+    kind           TEXT NOT NULL,                 -- rss|reddit|twitter|mastodon|bluesky
+    handle         TEXT NOT NULL,
+    url            TEXT NOT NULL UNIQUE,
+    status         TEXT NOT NULL DEFAULT 'seen',  -- seen|pending|approved|accepted|rejected
+    deferred_until TEXT,
+    first_seen     TEXT NOT NULL,
+    verdict_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS observations (
+    id           INTEGER PRIMARY KEY,
+    candidate_id INTEGER REFERENCES candidates(id),
+    provenance   TEXT NOT NULL,                   -- link|inbox|graph|endorsement
+    platform_kind TEXT NOT NULL,
+    handle       TEXT NOT NULL,
+    url          TEXT NOT NULL,
+    evidence     TEXT NOT NULL DEFAULT '',
+    observed_at  TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'raw'      -- raw|vetted|quarantined
+);
+
+CREATE TABLE IF NOT EXISTS inbox_drops (
+    id        INTEGER PRIMARY KEY,
+    text      TEXT NOT NULL,
+    added_at  TEXT NOT NULL,
+    via       TEXT NOT NULL DEFAULT 'cli',
+    processed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS candidate_items (
+    id           INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    title        TEXT NOT NULL,
+    link         TEXT NOT NULL DEFAULT '',
+    summary      TEXT NOT NULL DEFAULT '',
+    published    TEXT,
+    fetched_at   TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'raw'      -- raw|vetted|quarantined
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id      INTEGER PRIMARY KEY,
+    kind    TEXT NOT NULL,                        -- fetch|report|discover|curate
+    at      TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '{}'            -- JSON blob
+);
+"""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def connect(root: Path) -> sqlite3.Connection:
+    """Open (creating if needed) the state database; migrate legacy JSON
+    state exactly once, on first creation."""
+    path = root / "state" / DB_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = not path.exists()
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript(_SCHEMA)
+    if fresh:
+        _migrate_legacy_json(conn, root)
+    return conn
+
+
+# --- one-time migration from the JSON-state era ---------------------------
+
+def _migrate_legacy_json(conn: sqlite3.Connection, root: Path) -> None:
+    """seen_cache.json -> reported items (so nothing re-posts);
+    discovered.json -> candidates + link-provenance observations.
+    The JSON files are left in place, now obsolete."""
+    seen_path = root / "state" / "seen_cache.json"
+    if seen_path.exists():
+        try:
+            cache = json.loads(seen_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            cache = {}
+        with conn:
+            for key, entry in cache.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO items"
+                    " (key, source, title, link, first_seen, status, disposition)"
+                    " VALUES (?, ?, ?, ?, ?, 'vetted', 'reported')",
+                    (
+                        key,
+                        entry.get("source", "unknown"),
+                        entry.get("title", ""),
+                        key if not key.startswith("title:") else "",
+                        entry.get("seen_at", _now_iso()),
+                    ),
+                )
+
+    disc_path = root / "state" / "discovered.json"
+    if disc_path.exists():
+        try:
+            discovered = json.loads(disc_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            discovered = {}
+        with conn:
+            for entry in discovered.values():
+                status = entry.get("status", "seen")
+                if status not in ("seen", "pending", "approved", "accepted", "rejected"):
+                    status = "seen"
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO candidates"
+                    " (kind, handle, url, status, first_seen)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (
+                        entry.get("kind", "rss"),
+                        entry.get("handle", ""),
+                        entry.get("url", ""),
+                        status,
+                        entry.get("first_seen", _now_iso()),
+                    ),
+                )
+                cand_id = cur.lastrowid
+                for article_url in entry.get("sightings", []):
+                    conn.execute(
+                        "INSERT INTO observations"
+                        " (candidate_id, provenance, platform_kind, handle, url,"
+                        "  evidence, observed_at, status)"
+                        " VALUES (?, 'link', ?, ?, ?, ?, ?, 'vetted')",
+                        (
+                            cand_id,
+                            entry.get("kind", "rss"),
+                            entry.get("handle", ""),
+                            entry.get("url", ""),
+                            f"linked from {article_url}",
+                            entry.get("first_seen", _now_iso()),
+                        ),
+                    )
+
+
+# --- items -----------------------------------------------------------------
+
+def insert_raw_items(conn: sqlite3.Connection, items: list[Item]) -> list[str]:
+    """INSERT OR IGNORE fetched items as raw rows; returns the keys that were
+    actually new (idempotent across re-runs)."""
+    new_keys: list[str] = []
+    now = _now_iso()
+    with conn:
+        for item in items:
+            key = item_key(item)
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO items"
+                " (key, source, title, link, summary, raw_html, published, first_seen)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    key,
+                    item.source,
+                    item.title,
+                    item.link,
+                    item.summary,
+                    item.raw_html,
+                    item.published.isoformat() if item.published else None,
+                    now,
+                ),
+            )
+            if cur.rowcount:
+                new_keys.append(key)
+    return new_keys
+
+
+def _row_to_item(row: sqlite3.Row) -> Item:
+    published = None
+    if row["published"]:
+        try:
+            published = datetime.fromisoformat(row["published"])
+        except ValueError:
+            published = None
+    return Item(
+        source=row["source"],
+        title=row["title"],
+        link=row["link"],
+        summary=row["summary"],
+        raw_html=row["raw_html"],
+        published=published,
+    )
+
+
+def select_report_batch(
+    conn: sqlite3.Connection,
+    freshness_hours: int,
+    now: datetime | None = None,
+    expire: bool = True,
+) -> tuple[list[Item], list[str], int]:
+    """Vetted, still-pending items inside the freshness window, plus their
+    keys. Older pending items are marked expired in the same transaction
+    (skipped with `expire=False` for dry runs); returns the expired count."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(hours=freshness_hours)).isoformat()
+    expired = 0
+    with conn:
+        if expire:
+            expired = conn.execute(
+                "UPDATE items SET disposition = 'expired'"
+                " WHERE status = 'vetted' AND disposition = 'pending'"
+                "   AND first_seen < ?",
+                (cutoff,),
+            ).rowcount
+        rows = conn.execute(
+            "SELECT * FROM items"
+            " WHERE status = 'vetted' AND disposition = 'pending'"
+            "   AND first_seen >= ?"
+            " ORDER BY first_seen",
+            (cutoff,),
+        ).fetchall()
+    return [_row_to_item(r) for r in rows], [r["key"] for r in rows], expired
+
+
+def mark_reported(conn: sqlite3.Connection, keys: list[str]) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE items SET disposition = 'reported' WHERE key = ?",
+            [(k,) for k in keys],
+        )
+
+
+def select_vetted_since(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
+    """Vetted item rows first seen after the cursor — discovery's read view."""
+    return conn.execute(
+        "SELECT * FROM items WHERE status = 'vetted' AND first_seen > ?"
+        " ORDER BY first_seen",
+        (since_iso,),
+    ).fetchall()
+
+
+def prune_items(conn: sqlite3.Connection, retention_days: int) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    with conn:
+        return conn.execute(
+            "DELETE FROM items WHERE first_seen < ?", (cutoff,)
+        ).rowcount
+
+
+# status promotion is the screen's exclusive write path (see module docstring)
+
+def _promote_items(conn: sqlite3.Connection, keys: list[str], status: str) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE items SET status = ? WHERE key = ? AND status = 'raw'",
+            [(status, k) for k in keys],
+        )
+
+
+def _promote_observations(conn: sqlite3.Connection, ids: list[int], status: str) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE observations SET status = ? WHERE id = ? AND status = 'raw'",
+            [(status, i) for i in ids],
+        )
+
+
+def _promote_candidate_items(conn: sqlite3.Connection, ids: list[int], status: str) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE candidate_items SET status = ? WHERE id = ? AND status = 'raw'",
+            [(status, i) for i in ids],
+        )
+
+
+# --- runs -------------------------------------------------------------------
+
+def record_run(conn: sqlite3.Connection, kind: str, summary: dict) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO runs (kind, at, summary) VALUES (?, ?, ?)",
+            (kind, _now_iso(), json.dumps(summary, ensure_ascii=False)),
+        )
+
+
+def latest_run(conn: sqlite3.Connection, kind: str) -> dict | None:
+    row = conn.execute(
+        "SELECT at, summary FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1",
+        (kind,),
+    ).fetchone()
+    if row is None:
+        return None
+    summary = json.loads(row["summary"])
+    summary["at"] = row["at"]
+    return summary
+
+
+# --- inbox ------------------------------------------------------------------
+
+def add_inbox_drop(conn: sqlite3.Connection, text: str, via: str = "cli") -> int:
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO inbox_drops (text, added_at, via) VALUES (?, ?, ?)",
+            (text, _now_iso(), via),
+        )
+    return cur.lastrowid
+
+
+def unprocessed_drops(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM inbox_drops WHERE processed = 0 ORDER BY id"
+    ).fetchall()
+
+
+def mark_drops_processed(conn: sqlite3.Connection, ids: list[int]) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE inbox_drops SET processed = 1 WHERE id = ?", [(i,) for i in ids]
+        )
+
+
+# --- candidates + observations ----------------------------------------------
+
+def insert_raw_observations(conn: sqlite3.Connection, observations: list) -> list[int]:
+    """Adapter output lands raw; returns row ids for the screen."""
+    ids: list[int] = []
+    now = _now_iso()
+    with conn:
+        for ob in observations:
+            cur = conn.execute(
+                "INSERT INTO observations"
+                " (provenance, platform_kind, handle, url, evidence, observed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (ob.provenance, ob.kind, ob.handle, ob.url, ob.evidence, now),
+            )
+            ids.append(cur.lastrowid)
+    return ids
+
+
+def merge_vetted_observations(
+    conn: sqlite3.Connection, known_urls: set[str]
+) -> list[int]:
+    """Attach vetted, unattached observations to candidates (creating rows as
+    needed); observations pointing at already-configured sources are consumed
+    without creating candidates. Returns touched candidate ids."""
+    touched: set[int] = set()
+    rows = conn.execute(
+        "SELECT * FROM observations WHERE status = 'vetted' AND candidate_id IS NULL"
+    ).fetchall()
+    with conn:
+        for row in rows:
+            url_norm = row["url"].rstrip("/").lower()
+            if url_norm in known_urls:
+                # Already a configured source — nothing to discover here.
+                conn.execute("DELETE FROM observations WHERE id = ?", (row["id"],))
+                continue
+            cand = conn.execute(
+                "SELECT id FROM candidates WHERE url = ?", (row["url"],)
+            ).fetchone()
+            if cand is None:
+                cur = conn.execute(
+                    "INSERT INTO candidates (kind, handle, url, first_seen)"
+                    " VALUES (?, ?, ?, ?)",
+                    (row["platform_kind"], row["handle"], row["url"], _now_iso()),
+                )
+                cand_id = cur.lastrowid
+            else:
+                cand_id = cand["id"]
+            conn.execute(
+                "UPDATE observations SET candidate_id = ? WHERE id = ?",
+                (cand_id, row["id"]),
+            )
+            touched.add(cand_id)
+    return sorted(touched)
+
+
+def promote_candidates(
+    conn: sqlite3.Connection, thresholds: dict[str, int]
+) -> list[sqlite3.Row]:
+    """seen -> pending once a candidate's vetted evidence meets its
+    provenance threshold (distinct evidence strings for link provenance;
+    inbox provenance promotes immediately via threshold 1)."""
+    promoted: list[sqlite3.Row] = []
+    seen = conn.execute("SELECT * FROM candidates WHERE status = 'seen'").fetchall()
+    with conn:
+        for cand in seen:
+            rows = conn.execute(
+                "SELECT provenance, COUNT(DISTINCT evidence) AS n FROM observations"
+                " WHERE candidate_id = ? AND status = 'vetted' GROUP BY provenance",
+                (cand["id"],),
+            ).fetchall()
+            for row in rows:
+                threshold = thresholds.get(row["provenance"])
+                if threshold is not None and row["n"] >= threshold:
+                    conn.execute(
+                        "UPDATE candidates SET status = 'pending' WHERE id = ?",
+                        (cand["id"],),
+                    )
+                    promoted.append(cand)
+                    break
+    return promoted
+
+
+def candidates_by_status(conn: sqlite3.Connection, *statuses: str) -> list[sqlite3.Row]:
+    marks = ",".join("?" for _ in statuses)
+    return conn.execute(
+        f"SELECT * FROM candidates WHERE status IN ({marks}) ORDER BY id", statuses
+    ).fetchall()
+
+
+def candidate_observations(conn: sqlite3.Connection, candidate_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM observations WHERE candidate_id = ? AND status = 'vetted'"
+        " ORDER BY id",
+        (candidate_id,),
+    ).fetchall()
+
+
+def curation_queue(
+    conn: sqlite3.Connection, limit: int, now: datetime | None = None
+) -> list[sqlite3.Row]:
+    """Pending candidates plus deferred ones past their deferred_until."""
+    now_iso = (now or datetime.now(timezone.utc)).isoformat()
+    return conn.execute(
+        "SELECT * FROM candidates"
+        " WHERE status = 'pending'"
+        "    AND (deferred_until IS NULL OR deferred_until <= ?)"
+        " ORDER BY id LIMIT ?",
+        (now_iso, limit),
+    ).fetchall()
+
+
+def set_candidate_verdict(
+    conn: sqlite3.Connection,
+    candidate_id: int,
+    status: str,
+    reason: str,
+    deferred_until: str | None = None,
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE candidates SET status = ?, verdict_reason = ?, deferred_until = ?"
+            " WHERE id = ?",
+            (status, reason, deferred_until, candidate_id),
+        )
+
+
+def gate_candidate(conn: sqlite3.Connection, candidate_id: int, accept: bool) -> sqlite3.Row:
+    """The human confirm gate: approved -> accepted (or rejected)."""
+    row = conn.execute(
+        "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"no candidate with id {candidate_id}")
+    if accept and row["status"] != "approved":
+        raise ValueError(
+            f"candidate {candidate_id} is {row['status']!r}, not 'approved'"
+        )
+    with conn:
+        conn.execute(
+            "UPDATE candidates SET status = ? WHERE id = ?",
+            ("accepted" if accept else "rejected", candidate_id),
+        )
+    return row
+
+
+def accepted_candidates(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM candidates WHERE status = 'accepted' ORDER BY id"
+    ).fetchall()
+
+
+# --- candidate history items --------------------------------------------------
+
+def insert_raw_candidate_items(
+    conn: sqlite3.Connection, candidate_id: int, items: list[Item]
+) -> list[int]:
+    ids: list[int] = []
+    now = _now_iso()
+    with conn:
+        for item in items:
+            cur = conn.execute(
+                "INSERT INTO candidate_items"
+                " (candidate_id, title, link, summary, published, fetched_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    candidate_id,
+                    item.title,
+                    item.link,
+                    item.summary,
+                    item.published.isoformat() if item.published else None,
+                    now,
+                ),
+            )
+            ids.append(cur.lastrowid)
+    return ids
+
+
+def candidate_items_by_status(
+    conn: sqlite3.Connection, candidate_id: int, status: str
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM candidate_items WHERE candidate_id = ? AND status = ?"
+        " ORDER BY id",
+        (candidate_id, status),
+    ).fetchall()
+
+
+def prune_candidate_items(conn: sqlite3.Connection, candidate_id: int) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM candidate_items WHERE candidate_id = ?", (candidate_id,)
+        )

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from cybersauce.models import Candidate, Config, Item
+from cybersauce.models import Config, Item
 
 ITEMS_JSON_MAX_CHARS = 28_000
 
@@ -45,23 +45,10 @@ def items_to_json(items: list[Item]) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=False)[:ITEMS_JSON_MAX_CHARS]
 
 
-def candidates_block(candidates: list[Candidate]) -> str:
-    if not candidates:
-        return ""
-    lines = [
-        "PROPOSED NEW SOURCES — judge each in your verdicts block:",
-    ]
-    for c in candidates:
-        sightings = ", ".join(c.sightings[:3])
-        lines.append(f"- [{c.kind}] {c.handle} ({c.url}) — sighted in: {sightings}")
-    return "\n".join(lines)
-
-
 def build_context(
     items: list[Item],
     errors: list[str],
-    candidates: list[Candidate],
-    skipped_count: int,
+    expired_count: int,
     source_count: int,
     config: Config,
     now: datetime,
@@ -70,11 +57,12 @@ def build_context(
         "timestamp": format_timestamp(now, config.timezone),
         "item_count": str(len(items)),
         "dedup_note": (
-            f" ({skipped_count} already-seen items filtered out)" if skipped_count else ""
+            f" ({expired_count} stale items aged out of the backlog)"
+            if expired_count
+            else ""
         ),
         "items_json": items_to_json(items),
         "errors": ", ".join(errors[:5]) if errors else "None",
-        "candidates_block": candidates_block(candidates),
         "source_count": str(source_count),
     }
 
