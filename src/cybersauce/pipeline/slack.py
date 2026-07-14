@@ -68,7 +68,9 @@ def post(report: str, channel: str, token: str) -> int:
     parts = chunk(report)
     for part in parts:
         try:
-            client.chat_postMessage(channel=channel, text=part, unfurl_links=False)
+            client.chat_postMessage(
+                channel=channel, text=part, unfurl_links=False, unfurl_media=False
+            )
         except SlackApiError as e:
             raise RuntimeError(f"Slack post failed: {e.response['error']}") from e
     return len(parts)
