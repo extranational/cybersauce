@@ -13,6 +13,28 @@ lookback_hours: 6
 # Timezone used for the report timestamp
 timezone: "America/Los_Angeles"
 
+# Report backlog policy: vetted-but-unreported items older than this are
+# expired (post-outage digests cover only fresh news; skipped items stay auditable)
+report_freshness_hours: 48
+
+# Items are pruned from the database after this many days
+items_retention_days: 90
+
+# Discovery adapters (daily `discover` run). Unknown adapter names are a config error.
+discovery:
+  link_extraction:
+    enabled: true
+    min_sightings: 2        # distinct citing articles before a candidate goes pending
+  inbox:
+    enabled: true           # inbox drops are user-vouched: pending immediately
+
+# Candidate curation (daily `curate` run, after discover)
+curation:
+  max_per_run: 10           # caps LLM spend per run
+  history_days: 30          # candidate history window for metrics
+  title_similarity: 0.6     # difflib ratio counted as story overlap
+  # model: openai/gpt-4.1   # optional override for verdict calls
+
 # X/Twitter via Nitter is best-effort; leave disabled until instance rotation proves out.
 # When disabled, nitter-type sources are skipped even if individually enabled.
 nitter_enabled: false
