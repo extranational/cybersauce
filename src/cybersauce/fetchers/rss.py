@@ -1,7 +1,7 @@
 """RSS/Atom fetcher — the workhorse behind rss, mastodon, and reddit types."""
 from __future__ import annotations
 
-import subprocess
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import feedparser
@@ -38,7 +38,7 @@ def parse_feed_bytes(content: bytes, source_name: str, lookback_hours: int) -> l
                     break
                 except (ValueError, TypeError):
                     pass
-        # Undated items pass through; the seen-cache prevents repeats.
+        # Undated items pass through; the items table prevents repeats.
         if published is None or published >= cutoff:
             items.append(
                 Item(
@@ -53,32 +53,38 @@ def parse_feed_bytes(content: bytes, source_name: str, lookback_hours: int) -> l
     return items
 
 
-def fetch_url(url: str, source_name: str, config: Config, timeout: float = 10) -> list[Item]:
-    resp = httpx.get(
-        url,
-        follow_redirects=True,
-        timeout=timeout,
-        headers={"User-Agent": fetchers.UA},
-    )
+async def fetch_url(
+    url: str,
+    source_name: str,
+    config: Config,
+    client: httpx.AsyncClient,
+    timeout: float = 10,
+) -> list[Item]:
+    resp = await client.get(url, timeout=timeout)
     resp.raise_for_status()
     return parse_feed_bytes(resp.content, source_name, config.lookback_hours)
 
 
-def fetch_url_via_curl(url: str, source_name: str, config: Config) -> list[Item]:
+async def fetch_url_via_curl(url: str, source_name: str, config: Config) -> list[Item]:
     """Some CDNs (e.g. Akamai on cisa.gov) 403 Python's TLS fingerprint but
     accept real curl. Sources opt in with `curl: true`."""
-    result = subprocess.run(
-        ["curl", "-sL", "--max-time", "15", "-A", fetchers.UA, url],
-        capture_output=True,
-        timeout=20,
+    proc = await asyncio.create_subprocess_exec(
+        "curl", "-sL", "--max-time", "15", "-A", fetchers.UA, url,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
-    if result.returncode != 0 or not result.stdout:
-        raise RuntimeError(f"curl failed (rc={result.returncode})")
-    return parse_feed_bytes(result.stdout, source_name, config.lookback_hours)
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise RuntimeError("curl timed out")
+    if proc.returncode != 0 or not stdout:
+        raise RuntimeError(f"curl failed (rc={proc.returncode})")
+    return parse_feed_bytes(stdout, source_name, config.lookback_hours)
 
 
 @fetchers.fetcher("rss")
-def fetch(source: Source, config: Config) -> list[Item]:
+async def fetch(source: Source, config: Config, client: httpx.AsyncClient) -> list[Item]:
     if source.extra.get("curl"):
-        return fetch_url_via_curl(source.url, source.name, config)
-    return fetch_url(source.url, source.name, config)
+        return await fetch_url_via_curl(source.url, source.name, config)
+    return await fetch_url(source.url, source.name, config, client)

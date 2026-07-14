@@ -10,8 +10,6 @@ NEW FEED ITEMS ({item_count} total{dedup_note}):
 
 FEED ERRORS: {errors}
 
-{candidates_block}
-
 INSTRUCTIONS:
 1. Select only the MOST IMPORTANT and ACTIONABLE items. Prioritize:
    - Active exploits/zero-days being used in the wild RIGHT NOW
@@ -48,14 +46,4 @@ INSTRUCTIONS:
 
 7. Footer: _⏱ Next update in ~1 hour_
 
-Keep the report under 3800 characters. If there are no genuinely relevant items after applying the relevance filter, use the exact string NO_RELEVANT_ITEMS as the entire report body.
-
-FINALLY — after the report body, output a fenced code block tagged `json` with your verdict on each candidate under "PROPOSED NEW SOURCES" above, and nothing else:
-
-```json
-{"verdicts": [{"url": "<candidate url>", "verdict": "accept" | "reject", "reason": "<short reason>"}]}
-```
-
-Only include a URL if it appears explicitly under "PROPOSED NEW SOURCES" above. The sources named in NEW FEED ITEMS (e.g. BleepingComputer, Tenable, The Hacker News) are existing, already-configured feeds — never verdict on them, they are not candidates. If the "PROPOSED NEW SOURCES" section is absent, output exactly `{"verdicts": []}` and stop; do not invent candidates.
-
-Accept a proposed source only if it is a credible, active publisher of technical cybersecurity intelligence (researcher, vendor research team, incident tracker). Reject aggregator spam, marketing accounts, general-news outlets, and anything you cannot vouch for.
+Keep the report under 3800 characters. If there are no genuinely relevant items after applying the relevance filter, use the exact string NO_RELEVANT_ITEMS as the entire report body. Output the report body only — no code blocks, no JSON, nothing after the footer.

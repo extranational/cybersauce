@@ -1,4 +1,12 @@
-"""CyberSauce CLI.
+"""CyberSauce CLI — run-once subcommands scheduled by Hermes cron.
+
+  run        hourly: fetch -> screen -> chained report -> Slack
+  fetch      ingest only; per-source health table
+  report     manual digest / retry of vetted-but-unreported items
+  discover   daily: discovery adapters + inbox drain -> candidates
+  curate     daily: evaluate pending candidates -> verdicts (awaiting human)
+  inbox      add a raw text drop for the next discover run
+  candidates list / approve / reject (the human confirm gate)
 
 Exit codes (for Hermes):
   0  success, or quiet period (nothing new / NO_RELEVANT_ITEMS)
@@ -10,18 +18,17 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from cybersauce import fetchers as fetchers_pkg
-from cybersauce.config import ConfigError, load_config, load_sources, require_env
+from cybersauce import store
+from cybersauce.config import ConfigError, load_config, load_sources
 from cybersauce.models import Config, Source
-from cybersauce.pipeline import dedupe, discovery, slack
-from cybersauce.pipeline.synthesize import NO_RELEVANT_ITEMS, parse_response, synthesize
-from cybersauce.report_context import build_context, load_template, render
-from cybersauce.state import load_json, save_json, state_path
+from cybersauce.workers import curate as curate_worker
+from cybersauce.workers import discover as discover_worker
+from cybersauce.workers import fetch as fetch_worker
+from cybersauce.workers import report as report_worker
 
 EXIT_OK = 0
 EXIT_CONFIG = 1
@@ -42,27 +49,73 @@ def main() -> int:
         help="project root holding config.yaml / sources.yaml / state/",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    run_p = sub.add_parser("run", help="full pipeline: fetch, dedupe, synthesize, post")
-    run_p.add_argument("--dry-run", action="store_true", help="print instead of posting; persist nothing")
-    fetch_p = sub.add_parser("fetch", help="fetch sources and print per-source item counts")
-    fetch_p.add_argument("--source", help="fetch only the source with this name")
-    args = parser.parse_args()
 
+    run_p = sub.add_parser("run", help="hourly pipeline: fetch, screen, report, post")
+    run_p.add_argument("--dry-run", action="store_true", help="print report instead of posting")
+
+    fetch_p = sub.add_parser("fetch", help="ingest sources and print the health table")
+    fetch_p.add_argument("--source", help="fetch only the source with this name")
+
+    report_p = sub.add_parser("report", help="digest vetted-but-unreported items")
+    report_p.add_argument("--dry-run", action="store_true", help="print instead of posting")
+
+    discover_p = sub.add_parser("discover", help="run discovery adapters + inbox drain")
+    discover_p.add_argument(
+        "--dry-run", action="store_true", help="print observations; persist nothing"
+    )
+
+    inbox_p = sub.add_parser("inbox", help="inbound text drops for discovery")
+    inbox_sub = inbox_p.add_subparsers(dest="inbox_command", required=True)
+    inbox_add_p = inbox_sub.add_parser("add", help="drop a URL / domain / handle")
+    inbox_add_p.add_argument("text", help="e.g. https://blog.example, r/blueteamsec, @handle")
+
+    curate_p = sub.add_parser("curate", help="evaluate pending candidates -> verdicts")
+    curate_p.add_argument(
+        "--dry-run", action="store_true", help="print metrics + would-be verdicts; persist nothing"
+    )
+
+    cand_p = sub.add_parser("candidates", help="the human confirm gate")
+    cand_sub = cand_p.add_subparsers(dest="candidates_command", required=True)
+    cand_sub.add_parser("list", help="show candidates awaiting confirmation")
+    approve_p = cand_sub.add_parser("approve", help="enable an approved candidate")
+    approve_p.add_argument("id", type=int)
+    reject_p = cand_sub.add_parser("reject", help="reject a candidate")
+    reject_p.add_argument("id", type=int)
+
+    args = parser.parse_args()
     load_dotenv(args.root / ".env")
 
     try:
         config = load_config(args.root)
-        sources = load_sources(args.root)
+        conn = store.connect(args.root)
+        sources = load_sources(args.root, conn)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return EXIT_CONFIG
 
-    if args.command == "fetch":
-        return cmd_fetch(sources, config, args.source)
-    return cmd_run(sources, config, dry_run=args.dry_run)
+    try:
+        if args.command == "fetch":
+            return cmd_fetch(sources, config, conn, args.source)
+        if args.command == "report":
+            return report_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "discover":
+            return discover_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "inbox":
+            drop_id = store.add_inbox_drop(conn, args.text)
+            print(f"inbox drop #{drop_id} recorded; the next discover run will process it")
+            return EXIT_OK
+        if args.command == "curate":
+            return curate_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "candidates":
+            return cmd_candidates(conn, args)
+        return cmd_run(sources, config, conn, dry_run=args.dry_run)
+    finally:
+        conn.close()
 
 
-def cmd_fetch(sources: list[Source], config: Config, only: str | None) -> int:
+def cmd_fetch(
+    sources: list[Source], config: Config, conn, only: str | None
+) -> int:
     if only:
         matches = [s for s in sources if s.name == only]
         if not matches:
@@ -74,135 +127,48 @@ def cmd_fetch(sources: list[Source], config: Config, only: str | None) -> int:
         if sources[0].type == "nitter":
             config.nitter_enabled = True
 
-    items, errors = fetchers_pkg.fetch_all(sources, config)
-    counts: dict[str, int] = {}
-    for item in items:
-        counts[item.source] = counts.get(item.source, 0) + 1
-    failed = {e.split(":", 1)[0] for e in errors}
-    for source in sources:
-        if not source.enabled or (source.type == "nitter" and not config.nitter_enabled):
-            status = "skipped (disabled)"
-        elif source.name in failed:
-            status = "ERROR"
-        else:
-            status = f"{counts.get(source.name, 0)} items"
-        print(f"{source.name:45s} {status}")
-    for error in errors:
-        print(f"  ! {error}")
-    print(f"\n{len(items)} items from {len(counts)} sources, {len(errors)} errors")
+    summary = fetch_worker.run(sources, config, conn)
+    print(fetch_worker.health_table(sources, config, summary))
     return EXIT_OK
 
 
-def cmd_run(sources: list[Source], config: Config, dry_run: bool) -> int:
-    root = config.root
-    # 1. Fetch
-    items, errors = fetchers_pkg.fetch_all(sources, config)
-    print(f"fetched {len(items)} items ({len(errors)} errors)")
-
-    # 2. Dedupe
-    cache = dedupe.load_seen_cache(root)
-    new_items, pending_keys = dedupe.filter_new(items, cache)
-    skipped = len(items) - len(new_items)
-    print(f"{len(new_items)} new after dedupe ({skipped} already seen)")
-
-    # 3. Discovery bookkeeping
-    discovered = load_json(state_path(root, "discovered.json"), {})
-    known_urls = {s.url.rstrip("/").lower() for s in sources if s.url} | {
-        f"https://x.com/{s.extra['handle']}".lower()
-        for s in sources
-        if s.type == "nitter" and s.extra.get("handle")
-    } | {
-        f"https://www.reddit.com/r/{s.extra['subreddit']}".lower()
-        for s in sources
-        if s.type == "reddit" and s.extra.get("subreddit")
-    }
-    candidates = discovery.update_sightings(
-        discovery.extract_candidates(new_items), discovered, known_urls
-    )
-    if candidates:
-        print(f"{len(candidates)} candidate source(s) pending LLM review")
-
-    if not new_items:
-        print("quiet period: nothing new to report")
-        if not dry_run:
-            save_json(state_path(root, "discovered.json"), discovered)
-            _write_last_run(root, items, new_items, errors, posted=0)
+def cmd_candidates(conn, args) -> int:
+    if args.candidates_command == "list":
+        rows = store.candidates_by_status(conn, "pending", "approved", "accepted")
+        if not rows:
+            print("no candidates")
+            return EXIT_OK
+        for r in rows:
+            reason = f" — {r['verdict_reason']}" if r["verdict_reason"] else ""
+            print(f"#{r['id']:<4} {r['status']:9s} [{r['kind']}] {r['handle']} ({r['url']}){reason}")
+        print("\napprove with: cybersauce candidates approve <id>")
         return EXIT_OK
 
-    # 4. Synthesize
-    enabled_count = sum(
-        1
-        for s in sources
-        if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
-    )
-    context = build_context(
-        items=new_items,
-        errors=errors,
-        candidates=candidates,
-        skipped_count=skipped,
-        source_count=enabled_count,
-        config=config,
-        now=datetime.now(timezone.utc),
-    )
-    prompt = render(load_template(root), context)
+    accept = args.candidates_command == "approve"
     try:
-        raw = synthesize(prompt, config)
-    except ConfigError as e:
-        print(f"config error: {e}", file=sys.stderr)
+        row = store.gate_candidate(conn, args.id, accept=accept)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
         return EXIT_CONFIG
-    except Exception as e:
-        print(f"LLM failure: {e}", file=sys.stderr)
-        return EXIT_LLM
-    report, verdicts = parse_response(raw)
-
-    if dry_run:
-        print("\n--- report (dry run, not posted) ---\n")
-        print(report)
-        if verdicts:
-            print("\n--- verdicts ---")
-            for v in verdicts:
-                print(f"  {v.get('verdict', '?'):7s} {v.get('url', '')} — {v.get('reason', '')}")
-        return EXIT_OK
-
-    # 5. Post (skip on the quiet-period sentinel)
-    posted = 0
-    if report.strip() == NO_RELEVANT_ITEMS:
-        print("quiet period: LLM found no relevant items")
+    if accept:
+        print(
+            f"accepted [{row['kind']}] {row['handle']} — it joins the source list"
+            " on the next run"
+        )
     else:
-        try:
-            token = require_env("SLACK_BOT_TOKEN")
-            posted = slack.post(report, config.slack_channel, token)
-        except ConfigError as e:
-            print(f"config error: {e}", file=sys.stderr)
-            return EXIT_CONFIG
-        except Exception as e:
-            # Seen-cache not updated: these items will be retried next run
-            print(f"Slack failure: {e}", file=sys.stderr)
-            return EXIT_SLACK
-        print(f"posted {posted} message(s) to {config.slack_channel}")
-
-    # 6. Persist state only after a successful (or sentinel-quiet) run
-    cache.update(pending_keys)
-    save_json(state_path(root, "seen_cache.json"), cache)
-    changes = discovery.apply_verdicts(verdicts, discovered, config.nitter_enabled)
-    for line in changes:
-        print(f"discovery: {line}")
-    save_json(state_path(root, "discovered.json"), discovered)
-    _write_last_run(root, items, new_items, errors, posted)
+        print(f"rejected [{row['kind']}] {row['handle']}")
     return EXIT_OK
 
 
-def _write_last_run(root: Path, items, new_items, errors, posted: int) -> None:
-    save_json(
-        state_path(root, "last_run.json"),
-        {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "fetched": len(items),
-            "new": len(new_items),
-            "errors": errors,
-            "posted_messages": posted,
-        },
+def cmd_run(sources: list[Source], config: Config, conn, dry_run: bool) -> int:
+    summary = fetch_worker.run(sources, config, conn)
+    print(
+        f"fetched {len(summary.items)} items ({len(summary.errors)} errors),"
+        f" {len(summary.new_keys)} new, {len(summary.vetted_keys)} vetted"
     )
+    # Screen(Items) completion chains directly into report; the report's
+    # exit code is the run's exit code so Hermes sees LLM/Slack failures.
+    return report_worker.run(sources, config, conn, dry_run=dry_run)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """Load config.yaml, sources.yaml, and secrets from the environment."""
 from __future__ import annotations
 
-import json
 import os
+import sqlite3
 from pathlib import Path
 
 import yaml
@@ -24,8 +24,23 @@ _REQUIRED_KEYS = (
     "nitter_instances",
 )
 
+# Adapters the discovery: section may reference. Kept static (rather than
+# importing the adapter registry) so config loading stays import-light.
+KNOWN_ADAPTERS = {"link_extraction", "inbox"}
+
 # Keys read into Source fields directly; anything else lands in Source.extra.
 _SOURCE_FIELDS = {"name", "type", "url", "enabled", "tags"}
+
+_DEFAULT_DISCOVERY = {
+    "link_extraction": {"enabled": True, "min_sightings": 2},
+    "inbox": {"enabled": True},
+}
+
+_DEFAULT_CURATION = {
+    "max_per_run": 10,
+    "history_days": 30,
+    "title_similarity": 0.6,
+}
 
 
 def load_config(root: Path) -> Config:
@@ -36,6 +51,18 @@ def load_config(root: Path) -> Config:
     missing = [k for k in _REQUIRED_KEYS if k not in data]
     if missing:
         raise ConfigError(f"config.yaml missing keys: {', '.join(missing)}")
+
+    discovery = {**_DEFAULT_DISCOVERY}
+    for name, block in (data.get("discovery") or {}).items():
+        if name not in KNOWN_ADAPTERS:
+            raise ConfigError(
+                f"discovery: unknown adapter {name!r}"
+                f" (known: {', '.join(sorted(KNOWN_ADAPTERS))})"
+            )
+        discovery[name] = {**discovery.get(name, {}), **(block or {})}
+
+    curation = {**_DEFAULT_CURATION, **(data.get("curation") or {})}
+
     return Config(
         root=root,
         slack_channel=data["slack_channel"],
@@ -45,18 +72,23 @@ def load_config(root: Path) -> Config:
         timezone=data["timezone"],
         nitter_enabled=bool(data["nitter_enabled"]),
         nitter_instances=list(data["nitter_instances"]),
+        report_freshness_hours=int(data.get("report_freshness_hours", 48)),
+        items_retention_days=int(data.get("items_retention_days", 90)),
+        discovery=discovery,
+        curation=curation,
     )
 
 
-def load_sources(root: Path) -> list[Source]:
-    """sources.yaml plus any discovery-accepted sources from state/discovered.json."""
+def load_sources(root: Path, conn: sqlite3.Connection | None = None) -> list[Source]:
+    """sources.yaml plus any human-accepted candidates from the database."""
     path = root / "sources.yaml"
     if not path.exists():
         raise ConfigError(f"missing {path}")
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     entries = data.get("sources", [])
     sources = [_parse_source(e, i) for i, e in enumerate(entries)]
-    sources.extend(_discovered_sources(root))
+    if conn is not None:
+        sources.extend(_accepted_sources(conn))
 
     seen: set[str] = set()
     for s in sources:
@@ -88,17 +120,54 @@ def _parse_source(entry: dict, index: int) -> Source:
     )
 
 
-def _discovered_sources(root: Path) -> list[Source]:
-    path = root / "state" / "discovered.json"
-    if not path.exists():
-        return []
-    state = json.loads(path.read_text(encoding="utf-8"))
-    out: list[Source] = []
-    for entry in state.values():
-        if entry.get("status") != "accepted" or "source" not in entry:
-            continue
-        out.append(_parse_source(entry["source"], -1))
-    return out
+def _accepted_sources(conn: sqlite3.Connection) -> list[Source]:
+    from cybersauce import store  # local import to avoid a cycle
+
+    return [
+        source_from_candidate(row["kind"], row["handle"], row["url"])
+        for row in store.accepted_candidates(conn)
+    ]
+
+
+def source_from_candidate(kind: str, handle: str, url: str) -> Source:
+    """Provisional Source record for a candidate: used both for accepted
+    candidates joining the live source list and for curation history fetches.
+    Platforms without a working fetcher merge parked-disabled."""
+    if kind == "twitter":
+        bare = handle.lstrip("@")
+        return Source(
+            name=f"@{bare} (X)",
+            type="nitter",
+            enabled=False,  # only viable when nitter rotation is on
+            extra={"handle": bare, "discovered": True},
+        )
+    if kind == "reddit":
+        return Source(
+            name=handle,  # "r/sub"
+            type="reddit",
+            extra={"subreddit": handle.removeprefix("r/"), "discovered": True},
+        )
+    if kind == "mastodon":
+        return Source(
+            name=f"{handle} (Mastodon)",
+            type="mastodon",
+            url=url,
+            extra={"discovered": True},
+        )
+    if kind == "bluesky":
+        return Source(
+            name=f"{handle} (Bluesky)",
+            type="rss",  # no bluesky fetcher yet
+            url=url,
+            enabled=False,
+            extra={"discovered": True},
+        )
+    return Source(
+        name=f"{handle} (discovered)",
+        type="rss",
+        url=url,
+        extra={"discovered": True},
+    )
 
 
 def require_env(name: str) -> str:

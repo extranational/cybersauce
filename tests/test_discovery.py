@@ -1,148 +1,173 @@
-from cybersauce.models import Item
-from cybersauce.pipeline.discovery import (
-    apply_verdicts,
-    extract_candidates,
-    update_sightings,
+"""Discovery framework: link_extraction adapter, merge, thresholds."""
+import httpx
+
+from cybersauce import screen, store
+from cybersauce.discovery import (
+    ADAPTERS,
+    DiscoveryContext,
+    known_source_urls,
 )
+from cybersauce.discovery.link_extraction import extract_observations
+from cybersauce.models import Source
+from cybersauce.workers import discover
+
+from conftest import make_client, make_config, make_item
 
 
-def make_item(link, raw_html, source="Feed A", title="Story"):
-    return Item(source=source, title=title, link=link, summary="", raw_html=raw_html, published=None)
+def seed_items(conn, items):
+    keys = store.insert_raw_items(conn, items)
+    screen.screen_items(conn, keys)
+    return keys
 
 
-def test_extracts_twitter_and_reddit():
-    item = make_item(
-        "https://news.example/a",
-        'See <a href="https://x.com/vxunderground/status/123">this</a> and '
-        '<a href="https://www.reddit.com/r/netsec">r/netsec</a>',
+def article(n, source="Feed", html=""):
+    return make_item(
+        n, source=source, link=f"https://{source.lower()}.example/story{n}", raw_html=html
     )
-    cands = {c.url: c for c in extract_candidates([item])}
-    assert cands["https://x.com/vxunderground"].kind == "twitter"
-    assert cands["https://x.com/vxunderground"].handle == "@vxunderground"
-    assert cands["https://www.reddit.com/r/netsec"].kind == "reddit"
 
 
-def test_twitter_skip_and_vanity_suppressed():
-    items = [
-        make_item("https://news.example/a", 'href="https://x.com/intent/tweet"'),
-        # bleepingcomputer.com article linking @BleepingComputer = vanity self-link
-        make_item(
-            "https://www.bleepingcomputer.com/news/x",
-            'href="https://x.com/BleepingComputer"',
-        ),
-    ]
-    assert extract_candidates(items) == []
+def test_registry_has_v1_adapters():
+    assert {"link_extraction", "inbox"} <= set(ADAPTERS)
 
 
-def test_byline_suppression():
-    # @reporter appears in 3 of 4 items from one source: byline, drop it.
-    items = [
-        make_item(f"https://news.example/{i}", 'By <a href="https://x.com/reporter">@reporter</a>')
-        for i in range(3)
-    ] + [make_item("https://news.example/3", "no links here")]
-    assert extract_candidates(items) == []
-    # But the same handle from ONE item of a source is kept
-    one = [make_item("https://news.example/solo", 'href="https://x.com/reporter"')]
-    assert len(extract_candidates(one)) == 1
-
-
-def test_rss_candidates_from_feed_links():
-    item = make_item(
-        "https://news.example/a",
-        '<link rel="alternate" type="application/rss+xml" href="https://cool.blog/feed/">'
-        '<a href="https://other.site/updates.rss">subscribe</a>',
-    )
-    cands = {c.url: c for c in extract_candidates([item])}
-    assert "https://cool.blog/feed/" in cands
-    assert cands["https://cool.blog/feed/"].kind == "rss"
-    assert "https://other.site/updates.rss" in cands
-
-
-def test_two_sighting_threshold():
-    state: dict = {}
-    one = [
-        make_item("https://news.example/article1", 'href="https://x.com/newintel"'),
-    ]
-    pending = update_sightings(extract_candidates(one), state, known_urls=set())
-    assert pending == []  # single sighting: tracked but not proposed
-    assert state["https://x.com/newintel"]["status"] == "seen"
-
-    two = [
-        make_item("https://other.example/article2", 'href="https://x.com/newintel"'),
-    ]
-    pending = update_sightings(extract_candidates(two), state, known_urls=set())
-    assert [c.handle for c in pending] == ["@newintel"]
-    assert state["https://x.com/newintel"]["status"] == "pending"
-
-    # Repeat sighting of the SAME article does not double-count
-    pending = update_sightings(extract_candidates(two), state, known_urls=set())
-    assert len(state["https://x.com/newintel"]["sightings"]) == 2
-
-
-def test_known_urls_never_proposed():
-    state: dict = {}
-    items = [
-        make_item(f"https://s{i}.example/a", 'href="https://www.reddit.com/r/netsec"')
-        for i in range(3)
-    ]
-    pending = update_sightings(
-        extract_candidates(items), state, known_urls={"https://www.reddit.com/r/netsec"}
-    )
-    assert pending == [] and state == {}
-
-
-def test_verdict_application_and_rejected_stays_rejected():
-    state = {
-        "https://x.com/goodintel": {
-            "kind": "twitter", "handle": "@goodintel", "url": "https://x.com/goodintel",
-            "sightings": ["a", "b"], "first_seen": "t", "status": "pending",
-        },
-        "https://www.reddit.com/r/blueteamsec": {
-            "kind": "reddit", "handle": "r/blueteamsec",
-            "url": "https://www.reddit.com/r/blueteamsec",
-            "sightings": ["a", "b"], "first_seen": "t", "status": "pending",
-        },
-    }
-    log = apply_verdicts(
+def test_extract_twitter_and_reddit_observations(conn):
+    seed_items(
+        conn,
         [
-            {"url": "https://x.com/goodintel", "verdict": "accept", "reason": "known researcher"},
-            {"url": "https://www.reddit.com/r/blueteamsec", "verdict": "reject", "reason": "too broad"},
-            {"url": "https://x.com/unknown", "verdict": "accept"},  # not pending: ignored
+            article(1, html='see <a href="https://x.com/vxunderground/status/1">this</a>'),
+            article(2, html="discussion at https://reddit.com/r/blueteamsec today"),
         ],
-        state,
-        nitter_enabled=False,
     )
-    assert len(log) == 2
-    accepted = state["https://x.com/goodintel"]
-    assert accepted["status"] == "accepted"
-    assert accepted["source"] == {
-        "name": "@goodintel (X)", "type": "nitter", "handle": "goodintel",
-        "enabled": False, "discovered": True,
-    }
-    assert state["https://www.reddit.com/r/blueteamsec"]["status"] == "rejected"
+    rows = store.select_vetted_since(conn, "")
+    obs = extract_observations(rows)
+    by_url = {o.url: o for o in obs}
+    assert "https://x.com/vxunderground" in by_url
+    assert by_url["https://x.com/vxunderground"].kind == "twitter"
+    assert "https://www.reddit.com/r/blueteamsec" in by_url
+    assert all(o.provenance == "link" for o in obs)
 
-    # A rejected candidate is never re-proposed by later sightings
+
+def test_vanity_self_link_suppressed(conn):
+    seed_items(
+        conn,
+        [
+            make_item(
+                1,
+                link="https://www.bleepingcomputer.example/story",
+                raw_html="follow us at https://x.com/bleepingcomputer",
+            )
+        ],
+    )
+    # _second_level of bleepingcomputer.example is "bleepingcomputer"
+    obs = extract_observations(store.select_vetted_since(conn, ""))
+    assert obs == []
+
+
+def test_byline_suppression(conn):
     items = [
-        make_item(f"https://s{i}.example/a", 'href="https://www.reddit.com/r/blueteamsec"')
-        for i in range(3)
+        article(n, source="Blog", html=f"by https://x.com/staffwriter — story {n}")
+        for n in range(1, 5)
     ]
-    pending = update_sightings(extract_candidates(items), state, known_urls=set())
-    assert pending == []
-    assert state["https://www.reddit.com/r/blueteamsec"]["status"] == "rejected"
+    seed_items(conn, items)
+    obs = extract_observations(store.select_vetted_since(conn, ""))
+    assert obs == []  # 4/4 items carry the handle: byline, not a subject
 
 
-def test_accepted_reddit_source_record():
-    state = {
-        "https://www.reddit.com/r/blueteamsec": {
-            "kind": "reddit", "handle": "r/blueteamsec",
-            "url": "https://www.reddit.com/r/blueteamsec",
-            "sightings": ["a", "b"], "first_seen": "t", "status": "pending",
-        }
-    }
-    apply_verdicts(
-        [{"url": "https://www.reddit.com/r/blueteamsec", "verdict": "accept"}],
-        state,
-        nitter_enabled=False,
+def test_twitter_skip_set(conn):
+    seed_items(conn, [article(1, html="share via https://x.com/intent/tweet")])
+    obs = extract_observations(store.select_vetted_since(conn, ""))
+    assert obs == []
+
+
+async def test_link_extraction_cursor_advances(conn):
+    seed_items(conn, [article(1, html="see https://x.com/somebody here")])
+    async with make_client(lambda r: httpx.Response(404)) as client:
+        ctx = DiscoveryContext(
+            config=make_config(), sources=[], conn=conn, client=client
+        )
+        first = await ADAPTERS["link_extraction"](ctx)
+        assert first and ctx.scratch["cursor"]
+        second = await ADAPTERS["link_extraction"](ctx)
+        assert second == []  # nothing new past the cursor
+
+
+def test_known_source_urls_builder():
+    sources = [
+        Source(name="Krebs", type="rss", url="https://krebsonsecurity.com/feed/"),
+        Source(name="@gossi (X)", type="nitter", extra={"handle": "GossiTheDog"}),
+        Source(name="r/netsec", type="reddit", extra={"subreddit": "netsec"}),
+    ]
+    urls = known_source_urls(sources)
+    assert "https://krebsonsecurity.com/feed" in urls
+    assert "https://x.com/gossithedog" in urls
+    assert "https://www.reddit.com/r/netsec" in urls
+
+
+def test_merge_and_two_sighting_threshold(conn, tmp_path, monkeypatch, capsys):
+    # Two distinct articles cite the same handle -> pending; one citation -> seen
+    seed_items(
+        conn,
+        [
+            article(1, source="FeedA", html="see https://x.com/newintel"),
+            article(2, source="FeedB", html="per https://x.com/newintel analysis"),
+            article(3, source="FeedA", html="also https://x.com/oneoff mentioned"),
+        ],
     )
-    src = state["https://www.reddit.com/r/blueteamsec"]["source"]
-    assert src["type"] == "reddit" and src["subreddit"] == "blueteamsec" and src["enabled"]
+    config = make_config(root=tmp_path)
+    code = discover.run([], config, conn)
+    assert code == 0
+    cands = {r["url"]: r for r in conn.execute("SELECT * FROM candidates")}
+    assert cands["https://x.com/newintel"]["status"] == "pending"
+    assert cands["https://x.com/oneoff"]["status"] == "seen"
+    # Evidence trail attached
+    obs = store.candidate_observations(conn, cands["https://x.com/newintel"]["id"])
+    assert len(obs) == 2
+
+
+def test_known_sources_never_become_candidates(conn, tmp_path):
+    seed_items(
+        conn,
+        [
+            article(1, source="FeedA", html="see https://x.com/knownacct"),
+            article(2, source="FeedB", html="see https://x.com/knownacct"),
+        ],
+    )
+    sources = [Source(name="@knownacct (X)", type="nitter", extra={"handle": "knownacct"})]
+    discover.run(sources, make_config(root=tmp_path), conn)
+    assert conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0
+
+
+def test_rejected_stays_rejected(conn, tmp_path):
+    with conn:
+        conn.execute(
+            "INSERT INTO candidates (kind, handle, url, status, first_seen)"
+            " VALUES ('twitter', '@spam', 'https://x.com/spam', 'rejected', '2026-07-01')"
+        )
+    seed_items(
+        conn,
+        [
+            article(1, source="FeedA", html="see https://x.com/spam"),
+            article(2, source="FeedB", html="see https://x.com/spam"),
+        ],
+    )
+    discover.run([], make_config(root=tmp_path), conn)
+    row = conn.execute(
+        "SELECT status FROM candidates WHERE url = 'https://x.com/spam'"
+    ).fetchone()
+    assert row["status"] == "rejected"  # never re-proposed
+
+
+def test_dry_run_persists_nothing(conn, tmp_path, capsys):
+    seed_items(
+        conn,
+        [
+            article(1, source="FeedA", html="see https://x.com/newintel"),
+            article(2, source="FeedB", html="see https://x.com/newintel"),
+        ],
+    )
+    code = discover.run([], make_config(root=tmp_path), conn, dry_run=True)
+    assert code == 0
+    assert "@newintel" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) c FROM observations").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0
+    assert not (tmp_path / "state" / "scratch" / "link_extraction.json").exists()

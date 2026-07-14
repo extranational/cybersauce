@@ -1,47 +1,87 @@
-"""Fetcher plugin registry. Each fetcher: (Source, Config) -> list[Item]."""
+"""Async fetcher plugin registry.
+
+Each fetcher: async (Source, Config, httpx.AsyncClient) -> list[Item].
+fetch_all runs them concurrently under a global semaphore plus per-host
+locks (hosts like reddit.com and shared Mastodon instances 429 parallel
+unauthenticated requests — serialize per host, parallelize across hosts).
+"""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable
+import asyncio
+from typing import Awaitable, Callable
+from urllib.parse import urlparse
+
+import httpx
 
 from cybersauce.models import Config, Item, Source
 
-FETCHERS: dict[str, Callable[[Source, Config], list[Item]]] = {}
+Fetcher = Callable[[Source, Config, httpx.AsyncClient], Awaitable[list[Item]]]
+FETCHERS: dict[str, Fetcher] = {}
 
 # Honest bot UA. The Manus version spoofed a browser UA and got empty
 # responses from Check Point, CyberScoop, Avast, Google properties, Rapid7.
 UA = "cybersauce/0.1 (+rss digest bot)"
 
+MAX_CONCURRENCY = 16
+
 
 def fetcher(type_: str):
-    def register(fn: Callable[[Source, Config], list[Item]]):
+    def register(fn: Fetcher):
         FETCHERS[type_] = fn
         return fn
 
     return register
 
 
-def fetch_all(sources: list[Source], config: Config) -> tuple[list[Item], list[str]]:
-    """Fetch every enabled source in parallel; per-source failures become errors."""
-    active = [
+def make_client() -> httpx.AsyncClient:
+    """The house client: HTTP/2, redirects, honest UA."""
+    return httpx.AsyncClient(
+        http2=True,
+        follow_redirects=True,
+        headers={"User-Agent": UA},
+        timeout=10,
+    )
+
+
+def _host_key(source: Source, config: Config) -> str:
+    """Serialization group for a source. Sources on the same host share a
+    lock so we never hammer one server in parallel."""
+    if source.type == "reddit":
+        return "www.reddit.com"
+    if source.type == "nitter":
+        return "nitter"  # rotation walks shared instances; serialize as one
+    host = urlparse(source.url).netloc.lower()
+    return host or source.name
+
+
+def active_sources(sources: list[Source], config: Config) -> list[Source]:
+    return [
         s
         for s in sources
         if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
     ]
+
+
+async def fetch_all(
+    sources: list[Source], config: Config, client: httpx.AsyncClient
+) -> tuple[list[Item], list[str]]:
+    """Fetch every enabled source concurrently; per-source failures become
+    errors, never exceptions."""
+    active = active_sources(sources, config)
+    semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+    host_locks: dict[str, asyncio.Lock] = {}
     items: list[Item] = []
     errors: list[str] = []
 
-    def run(source: Source) -> list[Item]:
-        return FETCHERS[source.type](source, config)
-
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        futures = {pool.submit(run, s): s for s in active}
-        for fut in as_completed(futures):
-            source = futures[fut]
+    async def run(source: Source) -> None:
+        lock = host_locks.setdefault(_host_key(source, config), asyncio.Lock())
+        async with semaphore, lock:
             try:
-                items.extend(fut.result())
+                items.extend(await FETCHERS[source.type](source, config, client))
             except Exception as e:
                 errors.append(f"{source.name}: {e}")
+
+    await asyncio.gather(*(run(s) for s in active))
     return items, errors
 
 

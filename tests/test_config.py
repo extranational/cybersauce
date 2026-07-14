@@ -1,8 +1,13 @@
-import json
-
 import pytest
 
-from cybersauce.config import ConfigError, load_config, load_sources, require_env
+from cybersauce import store
+from cybersauce.config import (
+    ConfigError,
+    load_config,
+    load_sources,
+    require_env,
+    source_from_candidate,
+)
 
 VALID_CONFIG = """\
 slack_channel: C123
@@ -72,25 +77,65 @@ def test_duplicate_names_rejected(tmp_path):
         load_sources(tmp_path)
 
 
-def test_accepted_discovered_sources_merged(tmp_path):
+def test_accepted_candidates_merged_from_db(tmp_path):
     write(tmp_path, "sources.yaml", "sources:\n  - name: Feed A\n    url: https://a\n")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    (state_dir / "discovered.json").write_text(
-        json.dumps(
-            {
-                "https://x.com/newacct": {
-                    "status": "accepted",
-                    "source": {"name": "@newacct (X)", "type": "nitter", "handle": "newacct"},
-                },
-                "https://x.com/rejected": {"status": "rejected"},
-            }
-        ),
-        encoding="utf-8",
+    conn = store.connect(tmp_path)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO candidates (kind, handle, url, status, first_seen)"
+                " VALUES ('twitter', '@newacct', 'https://x.com/newacct', 'accepted', '2026-07-01')"
+            )
+            conn.execute(
+                "INSERT INTO candidates (kind, handle, url, status, first_seen)"
+                " VALUES ('rss', 'spam.example', 'https://spam.example/feed', 'rejected', '2026-07-01')"
+            )
+        sources = load_sources(tmp_path, conn)
+        assert [s.name for s in sources] == ["Feed A", "@newacct (X)"]
+        assert sources[1].type == "nitter"
+        assert sources[1].extra["handle"] == "newacct"
+    finally:
+        conn.close()
+
+
+def test_source_from_candidate_kinds():
+    rss = source_from_candidate("rss", "blog.example", "https://blog.example/feed")
+    assert rss.type == "rss" and rss.enabled and rss.url == "https://blog.example/feed"
+    reddit = source_from_candidate("reddit", "r/blueteamsec", "https://www.reddit.com/r/blueteamsec")
+    assert reddit.type == "reddit" and reddit.extra["subreddit"] == "blueteamsec"
+    twitter = source_from_candidate("twitter", "@intel", "https://x.com/intel")
+    assert twitter.type == "nitter" and not twitter.enabled  # parked-disabled
+    bluesky = source_from_candidate("bluesky", "@a.bsky.social", "https://bsky.app/profile/a")
+    assert not bluesky.enabled  # no fetcher yet
+
+
+def test_discovery_and_curation_defaults(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG)
+    cfg = load_config(tmp_path)
+    assert cfg.report_freshness_hours == 48
+    assert cfg.items_retention_days == 90
+    assert cfg.discovery["link_extraction"]["min_sightings"] == 2
+    assert cfg.discovery["inbox"]["enabled"] is True
+    assert cfg.curation["max_per_run"] == 10
+
+
+def test_discovery_overrides_merge(tmp_path):
+    write(
+        tmp_path,
+        "config.yaml",
+        VALID_CONFIG
+        + "report_freshness_hours: 24\ndiscovery:\n  link_extraction:\n    min_sightings: 3\n",
     )
-    sources = load_sources(tmp_path)
-    assert [s.name for s in sources] == ["Feed A", "@newacct (X)"]
-    assert sources[1].extra == {"handle": "newacct"}
+    cfg = load_config(tmp_path)
+    assert cfg.report_freshness_hours == 24
+    assert cfg.discovery["link_extraction"] == {"enabled": True, "min_sightings": 3}
+    assert cfg.discovery["inbox"]["enabled"] is True  # default kept
+
+
+def test_unknown_discovery_adapter_rejected(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG + "discovery:\n  graph_crawl: {}\n")
+    with pytest.raises(ConfigError, match="graph_crawl"):
+        load_config(tmp_path)
 
 
 def test_require_env(monkeypatch):
