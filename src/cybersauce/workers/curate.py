@@ -9,6 +9,8 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
+import httpx
+
 from cybersauce import fetchers, screen, store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.curation import evaluate, verdict as verdict_mod
@@ -21,6 +23,21 @@ EXIT_LLM = 2
 EXIT_SLACK = 3
 
 DEFER_DAYS = 14
+
+
+def _fetch_failure_verdict(exc: Exception) -> str:
+    """Classify a history-fetch failure. Only clearly permanent failures
+    reject terminally (a wrong reject can never be undone by the pipeline);
+    anything plausibly transient — rate limits, server errors, timeouts,
+    network blips — defers and retries in DEFER_DAYS."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if 400 <= code < 500 and code != 429:
+            return "reject"  # gone / forbidden / not a real endpoint
+        return "defer"  # 429 or 5xx: try again later
+    if isinstance(exc, ValueError):
+        return "reject"  # feed parse failure / malformed source
+    return "defer"
 
 
 async def _fetch_histories(
@@ -83,33 +100,48 @@ def run(
     summary_lines: list[str] = []
     counts = {"approved": 0, "rejected": 0, "deferred": 0, "unparsed": 0}
 
-    def apply(cand: sqlite3.Row, v: str, reason: str) -> None:
+    def apply(
+        cand: sqlite3.Row, v: str, reason: str, metrics: evaluate.Metrics | None = None
+    ) -> None:
         label = {"accept": "approved", "reject": "rejected", "defer": "deferred"}[v]
         counts[label] += 1
+        m = metrics.as_dict() if metrics else None
         line = f"{label}: [{cand['kind']}] {cand['handle']} ({cand['url']}) — {reason}"
+        if m:
+            line += (
+                f"\n    {m['posts']} posts, {m['novelty_rate']:.0%} novel,"
+                f" {m['scoop_rate']:.0%} scooped, {m['cadence_per_week']}/wk"
+                + (f", {m['quarantined_posts']} quarantined" if m["quarantined_posts"] else "")
+            )
         if v == "accept":
-            line += f"\n    confirm with: cybersauce candidates approve {cand['id']}"
+            line += (
+                f"\n    details: cybersauce candidates show {cand['id']}"
+                f"\n    confirm: cybersauce candidates approve {cand['id']}"
+            )
         summary_lines.append(line)
         print(line)
         if dry_run:
             return
         if v == "accept":
-            store.set_candidate_verdict(conn, cand["id"], "approved", reason)
+            store.set_candidate_verdict(conn, cand["id"], "approved", reason, metrics=m)
         elif v == "reject":
-            store.set_candidate_verdict(conn, cand["id"], "rejected", reason)
+            store.set_candidate_verdict(conn, cand["id"], "rejected", reason, metrics=m)
         else:
             deferred_until = (
                 datetime.now(timezone.utc) + timedelta(days=DEFER_DAYS)
             ).isoformat()
             store.set_candidate_verdict(
-                conn, cand["id"], "pending", reason, deferred_until=deferred_until
+                conn, cand["id"], "pending", reason,
+                deferred_until=deferred_until, metrics=m,
             )
 
     for cand in queue:
         history = histories[cand["id"]]
         if isinstance(history, Exception):
-            # Unfetchable source: auto-reject, no LLM spend
-            apply(cand, "reject", f"history fetch failed: {history}")
+            # Unfetchable source: no LLM spend. Transient errors defer and
+            # retry; only clearly permanent failures reject terminally.
+            action = _fetch_failure_verdict(history)
+            apply(cand, action, f"history fetch failed: {history}")
             continue
 
         if dry_run:
@@ -153,7 +185,7 @@ def run(
             counts["unparsed"] += 1
             print(f"  ! unparseable verdict for {cand['handle']}; stays pending")
             continue
-        apply(cand, result["verdict"], result["reason"])
+        apply(cand, result["verdict"], result["reason"], metrics)
 
     if dry_run:
         print("dry run: nothing persisted, nothing posted")

@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     status         TEXT NOT NULL DEFAULT 'seen',  -- seen|pending|approved|accepted|rejected
     deferred_until TEXT,
     first_seen     TEXT NOT NULL,
-    verdict_reason TEXT
+    verdict_reason TEXT,
+    metrics        TEXT                            -- JSON, from the last curate evaluation
 );
 
 CREATE TABLE IF NOT EXISTS observations (
@@ -100,9 +101,18 @@ def connect(root: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(_SCHEMA)
+    _migrate_schema(conn)
     if fresh:
         _migrate_legacy_json(conn, root)
     return conn
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Additive column migrations for databases created by older versions."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(candidates)")}
+    if "metrics" not in cols:
+        with conn:
+            conn.execute("ALTER TABLE candidates ADD COLUMN metrics TEXT")
 
 
 # --- one-time migration from the JSON-state era ---------------------------
@@ -464,13 +474,26 @@ def set_candidate_verdict(
     status: str,
     reason: str,
     deferred_until: str | None = None,
+    metrics: dict | None = None,
 ) -> None:
     with conn:
         conn.execute(
-            "UPDATE candidates SET status = ?, verdict_reason = ?, deferred_until = ?"
-            " WHERE id = ?",
-            (status, reason, deferred_until, candidate_id),
+            "UPDATE candidates SET status = ?, verdict_reason = ?, deferred_until = ?,"
+            " metrics = ? WHERE id = ?",
+            (
+                status,
+                reason,
+                deferred_until,
+                json.dumps(metrics) if metrics else None,
+                candidate_id,
+            ),
         )
+
+
+def candidate_by_id(conn: sqlite3.Connection, candidate_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()
 
 
 def gate_candidate(conn: sqlite3.Connection, candidate_id: int, accept: bool) -> sqlite3.Row:

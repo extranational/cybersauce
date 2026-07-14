@@ -77,10 +77,12 @@ def main() -> int:
     cand_p = sub.add_parser("candidates", help="the human confirm gate")
     cand_sub = cand_p.add_subparsers(dest="candidates_command", required=True)
     cand_sub.add_parser("list", help="show candidates awaiting confirmation")
+    show_p = cand_sub.add_parser("show", help="full detail: metrics, evidence, sample posts")
+    show_p.add_argument("id", type=int, help="candidate id (the #N from 'candidates list')")
     approve_p = cand_sub.add_parser("approve", help="enable an approved candidate")
-    approve_p.add_argument("id", type=int)
+    approve_p.add_argument("id", type=int, help="candidate id (the #N from 'candidates list')")
     reject_p = cand_sub.add_parser("reject", help="reject a candidate")
-    reject_p.add_argument("id", type=int)
+    reject_p.add_argument("id", type=int, help="candidate id (the #N from 'candidates list')")
 
     args = parser.parse_args()
     load_dotenv(args.root / ".env")
@@ -141,8 +143,14 @@ def cmd_candidates(conn, args) -> int:
         for r in rows:
             reason = f" — {r['verdict_reason']}" if r["verdict_reason"] else ""
             print(f"#{r['id']:<4} {r['status']:9s} [{r['kind']}] {r['handle']} ({r['url']}){reason}")
-        print("\napprove with: cybersauce candidates approve <id>")
+        print(
+            "\ndetails: cybersauce candidates show <id>"
+            "  |  approve: cybersauce candidates approve <id>"
+        )
         return EXIT_OK
+
+    if args.candidates_command == "show":
+        return cmd_candidates_show(conn, args.id)
 
     accept = args.candidates_command == "approve"
     try:
@@ -157,6 +165,55 @@ def cmd_candidates(conn, args) -> int:
         )
     else:
         print(f"rejected [{row['kind']}] {row['handle']}")
+    return EXIT_OK
+
+
+def cmd_candidates_show(conn, candidate_id: int) -> int:
+    import json
+
+    cand = store.candidate_by_id(conn, candidate_id)
+    if cand is None:
+        print(f"error: no candidate with id {candidate_id}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    print(f"#{cand['id']} [{cand['kind']}] {cand['handle']}")
+    print(f"  url:        {cand['url']}")
+    print(f"  status:     {cand['status']}")
+    print(f"  first seen: {cand['first_seen']}")
+    if cand["deferred_until"]:
+        print(f"  deferred:   until {cand['deferred_until']}")
+    if cand["verdict_reason"]:
+        print(f"  verdict:    {cand['verdict_reason']}")
+
+    if cand["metrics"]:
+        m = json.loads(cand["metrics"])
+        print("\nmetrics (last curate evaluation):")
+        print(f"  posts evaluated:  {m.get('posts')}")
+        print(f"  novelty rate:     {m.get('novelty_rate'):.0%}  (stories we did NOT already have)")
+        print(f"  overlap rate:     {m.get('overlap_rate'):.0%}  (stories we already covered)")
+        print(f"  scoop rate:       {m.get('scoop_rate'):.0%}  (of overlaps, published before we saw them)")
+        print(f"  cadence:          {m.get('cadence_per_week')} posts/week")
+        if m.get("quarantined_posts"):
+            print(f"  quarantined:      {m['quarantined_posts']} post(s) refused by the screen")
+
+    observations = store.candidate_observations(conn, cand["id"])
+    if observations:
+        print(f"\nevidence trail ({len(observations)} observation(s)):")
+        for o in observations[:10]:
+            print(f"  [{o['provenance']}] {o['evidence']} ({o['observed_at'][:10]})")
+        if len(observations) > 10:
+            print(f"  … and {len(observations) - 10} more")
+
+    posts = store.candidate_items_by_status(conn, cand["id"], "vetted")
+    if posts:
+        print(f"\nsample posts ({len(posts)} screened; showing up to 10):")
+        for p in posts[:10]:
+            date = (p["published"] or "undated")[:10]
+            print(f"  {date}  {p['title']}")
+            print(f"            {p['link']}")
+
+    if cand["status"] == "approved":
+        print(f"\nconfirm with: cybersauce candidates approve {cand['id']}")
     return EXIT_OK
 
 
