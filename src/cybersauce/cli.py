@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 from cybersauce import store
 from cybersauce.config import ConfigError, load_config, load_sources
 from cybersauce.models import Config, Source
+from cybersauce.workers import discover as discover_worker
 from cybersauce.workers import fetch as fetch_worker
 from cybersauce.workers import report as report_worker
 
@@ -57,6 +58,16 @@ def main() -> int:
     report_p = sub.add_parser("report", help="digest vetted-but-unreported items")
     report_p.add_argument("--dry-run", action="store_true", help="print instead of posting")
 
+    discover_p = sub.add_parser("discover", help="run discovery adapters + inbox drain")
+    discover_p.add_argument(
+        "--dry-run", action="store_true", help="print observations; persist nothing"
+    )
+
+    inbox_p = sub.add_parser("inbox", help="inbound text drops for discovery")
+    inbox_sub = inbox_p.add_subparsers(dest="inbox_command", required=True)
+    inbox_add_p = inbox_sub.add_parser("add", help="drop a URL / domain / handle")
+    inbox_add_p.add_argument("text", help="e.g. https://blog.example, r/blueteamsec, @handle")
+
     args = parser.parse_args()
     load_dotenv(args.root / ".env")
 
@@ -73,6 +84,12 @@ def main() -> int:
             return cmd_fetch(sources, config, conn, args.source)
         if args.command == "report":
             return report_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "discover":
+            return discover_worker.run(sources, config, conn, dry_run=args.dry_run)
+        if args.command == "inbox":
+            drop_id = store.add_inbox_drop(conn, args.text)
+            print(f"inbox drop #{drop_id} recorded; the next discover run will process it")
+            return EXIT_OK
         return cmd_run(sources, config, conn, dry_run=args.dry_run)
     finally:
         conn.close()

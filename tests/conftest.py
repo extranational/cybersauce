@@ -24,6 +24,11 @@ def make_config(**overrides) -> Config:
         timezone="America/Los_Angeles",
         nitter_enabled=True,
         nitter_instances=["nitter.one", "nitter.two"],
+        discovery={
+            "link_extraction": {"enabled": True, "min_sightings": 2},
+            "inbox": {"enabled": True},
+        },
+        curation={"max_per_run": 10, "history_days": 30, "title_similarity": 0.6},
     )
     defaults.update(overrides)
     return Config(**defaults)
