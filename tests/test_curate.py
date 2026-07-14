@@ -200,9 +200,17 @@ def test_reject_is_terminal_and_defer_sets_date(conn, monkeypatch):
     assert store.curation_queue(conn, 10) == []
 
 
+def http_error(code):
+    import httpx
+
+    req = httpx.Request("GET", "https://cand.example/feed")
+    resp = httpx.Response(code, request=req)
+    return httpx.HTTPStatusError(f"HTTP {code}", request=req, response=resp)
+
+
 def test_dead_feed_auto_rejects_without_llm(conn, monkeypatch):
     add_candidate(conn)
-    patch_history(monkeypatch, RuntimeError("HTTP 404"))
+    patch_history(monkeypatch, http_error(404))  # permanently gone
     called = {}
     monkeypatch.setattr(
         curate.verdict_mod,
@@ -217,6 +225,50 @@ def test_dead_feed_auto_rejects_without_llm(conn, monkeypatch):
     assert row["status"] == "rejected"
     assert "history fetch failed" in row["verdict_reason"]
     assert "llm" not in called
+
+
+def test_transient_fetch_failure_defers_not_rejects(conn, monkeypatch):
+    """A rate limit or server blip must never terminally reject a candidate."""
+    import httpx
+
+    for exc in (http_error(429), http_error(503), httpx.ConnectTimeout("timed out")):
+        conn.execute("DELETE FROM observations")
+        conn.execute("DELETE FROM candidates")
+        add_candidate(conn)
+        patch_history(monkeypatch, exc)
+        monkeypatch.setattr(curate.slack, "post", lambda *a: 1)
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+
+        assert curate.run([], make_config(root=ROOT), conn) == 0
+        row = conn.execute("SELECT * FROM candidates").fetchone()
+        assert row["status"] == "pending", f"{exc!r} should defer"
+        assert row["deferred_until"] is not None
+        assert "history fetch failed" in row["verdict_reason"]
+
+
+def test_verdict_persists_metrics(conn, monkeypatch):
+    import json
+
+    add_candidate(conn)
+    seed_corpus(conn)
+    patch_history(monkeypatch, history_items())
+    monkeypatch.setattr(
+        curate.verdict_mod,
+        "request_verdict",
+        lambda prompt, config: {"verdict": "accept", "reason": "great"},
+    )
+    posted = {}
+    monkeypatch.setattr(
+        curate.slack, "post", lambda text, ch, tok: posted.setdefault("text", text) or 1
+    )
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+
+    assert curate.run([], make_config(root=ROOT), conn) == 0
+    row = conn.execute("SELECT * FROM candidates").fetchone()
+    m = json.loads(row["metrics"])
+    assert m["posts"] == 3 and 0 <= m["novelty_rate"] <= 1
+    # Slack summary carries the metrics and the show/approve commands
+    assert "novel" in posted["text"] and "candidates show" in posted["text"]
 
 
 def test_llm_failure_leaves_pending(conn, monkeypatch):

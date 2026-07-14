@@ -47,7 +47,8 @@ uv run cybersauce discover [--dry-run]    # daily: discovery adapters + inbox dr
 uv run cybersauce curate [--dry-run]      # daily: LLM verdicts on pending candidates
 uv run cybersauce inbox add <text>        # drop a URL / domain / r/sub / @handle
 uv run cybersauce candidates list         # the human confirm gate
-uv run cybersauce candidates approve <id>
+uv run cybersauce candidates show <id>    # metrics, evidence trail, sample posts
+uv run cybersauce candidates approve <id> # <id> = the #N from 'candidates list'
 uv run cybersauce candidates reject <id>
 ```
 
@@ -91,9 +92,9 @@ uv run cybersauce inbox add https://some.blog
 
 **Discover** (daily) runs adapters that emit observations: `link_extraction` mines vetted articles for X handles, subreddits, and advertised RSS feeds (bylines and vanity self-links suppressed); `inbox` drains your drops, resolving URLs via feed autodiscovery and `rel="me"` profile links. A link-sighted candidate goes `pending` after **2 distinct citing articles**; inbox drops are user-vouched and go pending immediately.
 
-**Curate** (daily, after discover) fetches ~30 days of history per pending candidate, screens it, computes metrics against the corpus (overlap, novelty, scoop rate — did they publish before we first saw the story — and cadence), and asks the LLM for a verdict. Accept → `approved`; reject → terminal; defer → retried in 14 days. Dead feeds auto-reject without LLM spend. A Slack summary lists the verdicts.
+**Curate** (daily, after discover) fetches ~30 days of history per pending candidate, screens it, computes metrics against the corpus (overlap, novelty, scoop rate — did they publish before we first saw the story — and cadence), and asks the LLM for a verdict. Accept → `approved`; reject → terminal; defer → retried in 14 days. Unfetchable sources skip the LLM: permanently dead ones (404, unparseable feed) reject, while transient failures (rate limits, 5xx, timeouts) defer and retry. The Slack summary lists each verdict with its metrics.
 
-**An LLM verdict alone never enables a source.** `cybersauce candidates approve <id>` flips `approved → accepted`; accepted candidates merge into the source list on the next run.
+**An LLM verdict alone never enables a source.** Review with `cybersauce candidates show <id>` (stored metrics, the evidence trail of how it was found, and the screened sample posts), then `candidates approve <id>` flips `approved → accepted`; accepted candidates merge into the source list on the next run.
 
 ## State
 
