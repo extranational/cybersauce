@@ -99,6 +99,170 @@ def test_dry_run_persists_nothing(conn, monkeypatch, capsys):
     assert store.latest_run(conn, "report") is None
 
 
+MDX_CONFIG = {"enabled": True, "site_repo": "../site"}
+
+
+def make_mdx(date_iso: str) -> str:
+    return (
+        "---\n"
+        'title: "Critical RCE in WidgetServer"\n'
+        'excerpt: "A critical RCE headlines this run."\n'
+        f'date: "{date_iso}"\n'
+        'top_category: "Vulnerabilities & CVEs"\n'
+        "---\n"
+        "\n"
+        "## 🔓 VULNERABILITIES & CVEs\n"
+        "\n"
+        "- Something happened. Patch now.\n"
+    )
+
+
+def patch_slack_ok(monkeypatch):
+    monkeypatch.setattr(report.slack, "post", lambda text, channel, token: 1)
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+
+
+def test_mdx_disabled_never_generates(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    patch_slack_ok(monkeypatch)
+
+    def boom(*a, **k):
+        raise AssertionError("mdx.generate called with mdx disabled")
+
+    monkeypatch.setattr(report.mdx, "generate", boom)
+    assert report.run([], make_config(root=ROOT), conn) == 0
+
+
+def test_mdx_enabled_publishes_and_records(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    patch_slack_ok(monkeypatch)
+    monkeypatch.setattr(
+        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+    )
+    published = {}
+
+    def fake_publish(content, filename, site_repo, ts):
+        published.update(filename=filename, site_repo=site_repo)
+        return site_repo / "content" / "digests" / filename
+
+    monkeypatch.setattr(report.publish, "publish", fake_publish)
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == 0
+    assert published["filename"].endswith(".mdx")
+    assert published["site_repo"] == (ROOT / "../site").resolve()
+    run_row = store.latest_run(conn, "report")
+    assert run_row["mdx_file"] == published["filename"]
+    assert run_row["mdx_error"] is None
+
+
+def test_mdx_failure_still_marks_reported_exit_4(conn, monkeypatch, capsys):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    patch_slack_ok(monkeypatch)
+
+    def boom(text, config, date_iso):
+        raise RuntimeError("model overloaded")
+
+    monkeypatch.setattr(report.mdx, "generate", boom)
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == report.EXIT_MDX
+    rows = conn.execute("SELECT disposition FROM items").fetchall()
+    assert all(r["disposition"] == "reported" for r in rows)  # Slack succeeded
+    assert "model overloaded" in store.latest_run(conn, "report")["mdx_error"]
+    assert "MDX publish failure" in capsys.readouterr().err
+
+
+def test_mdx_validation_failure_exit_4(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    patch_slack_ok(monkeypatch)
+    monkeypatch.setattr(
+        report.mdx, "generate", lambda text, config, date_iso: "not mdx at all"
+    )
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == report.EXIT_MDX
+    assert "frontmatter" in store.latest_run(conn, "report")["mdx_error"]
+
+
+def test_mdx_publish_error_exit_4(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    patch_slack_ok(monkeypatch)
+    monkeypatch.setattr(
+        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+    )
+
+    def boom(*a, **k):
+        raise report.publish.PublishError("git push failed")
+
+    monkeypatch.setattr(report.publish, "publish", boom)
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == report.EXIT_MDX
+    rows = conn.execute("SELECT disposition FROM items").fetchall()
+    assert all(r["disposition"] == "reported" for r in rows)
+
+
+def test_mdx_skipped_on_sentinel(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, synthesize.NO_RELEVANT_ITEMS)
+
+    def boom(*a, **k):
+        raise AssertionError("mdx must not run on a quiet period")
+
+    monkeypatch.setattr(report.mdx, "generate", boom)
+    assert report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn) == 0
+
+
+def test_mdx_skipped_on_slack_failure(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setattr(
+        report.slack, "post", lambda *a: (_ for _ in ()).throw(RuntimeError("down"))
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("mdx must not run when Slack failed")
+
+    monkeypatch.setattr(report.mdx, "generate", boom)
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == report.EXIT_SLACK
+
+
+def test_dry_run_prints_mdx_without_publishing(conn, monkeypatch, capsys):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    monkeypatch.setattr(
+        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("publish must not run in dry-run")
+
+    monkeypatch.setattr(report.publish, "publish", boom)
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn, dry_run=True)
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "mdx (dry run, not published)" in out
+    assert 'top_category: "Vulnerabilities & CVEs"' in out
+    rows = conn.execute("SELECT disposition FROM items").fetchall()
+    assert all(r["disposition"] == "pending" for r in rows)
+    assert store.latest_run(conn, "report") is None
+
+
+def test_dry_run_mdx_validation_failure_exit_4(conn, monkeypatch, capsys):
+    seed(conn)
+    patch_llm(monkeypatch, "the report")
+    monkeypatch.setattr(
+        report.mdx, "generate", lambda text, config, date_iso: "garbage"
+    )
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn, dry_run=True)
+    assert code == report.EXIT_MDX
+    assert "frontmatter" in capsys.readouterr().err
+
+
 def test_selection_ignores_stale_items(conn, monkeypatch):
     keys = seed(conn, n=2)
     old = (datetime.now(timezone.utc) - timedelta(hours=100)).isoformat()

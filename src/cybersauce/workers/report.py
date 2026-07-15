@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from cybersauce import store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.models import Config, Source
-from cybersauce.pipeline import slack
+from cybersauce.pipeline import mdx, publish, slack
 from cybersauce.pipeline.synthesize import NO_RELEVANT_ITEMS, clean_report, synthesize
 from cybersauce.report_context import build_context, load_template, render
 
@@ -23,6 +23,7 @@ EXIT_OK = 0
 EXIT_CONFIG = 1
 EXIT_LLM = 2
 EXIT_SLACK = 3
+EXIT_MDX = 4  # Slack already posted; items marked reported, digest not on the site
 
 
 def run(
@@ -49,13 +50,14 @@ def run(
         for s in sources
         if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
     )
+    now = datetime.now(timezone.utc)
     context = build_context(
         items=items,
         errors=latest_fetch.get("errors", []),
         expired_count=expired,
         source_count=enabled_count,
         config=config,
-        now=datetime.now(timezone.utc),
+        now=now,
     )
     prompt = render(load_template(config.root), context)
 
@@ -71,9 +73,24 @@ def run(
     if dry_run:
         print("\n--- report (dry run, not posted) ---\n")
         print(report)
+        if config.mdx.get("enabled") and report.strip() != NO_RELEVANT_ITEMS:
+            try:
+                date_iso = mdx.date_iso_for(now)
+                content = mdx.validate(
+                    mdx.strip_fences(mdx.generate(report, config, date_iso)),
+                    date_iso,
+                    report,
+                )
+            except Exception as e:
+                # A dry run that would fail for real should say so.
+                print(f"MDX generation failure (dry run): {e}", file=sys.stderr)
+                return EXIT_MDX
+            print("\n--- mdx (dry run, not published) ---\n")
+            print(content)
         return EXIT_OK
 
     posted = 0
+    mdx_file = mdx_error = None
     if report.strip() == NO_RELEVANT_ITEMS:
         # Considered-and-dismissed: mark reported so it isn't re-judged hourly.
         print("quiet period: LLM found no relevant items")
@@ -89,9 +106,35 @@ def run(
             print(f"Slack failure: {e}", file=sys.stderr)
             return EXIT_SLACK
         print(f"posted {posted} message(s) to {config.slack_channel}")
+        mdx_file, mdx_error = _publish_mdx(report, config, now)
 
     store.mark_reported(conn, keys)
-    store.record_run(
-        conn, "report", {"items": len(items), "posted_messages": posted}
-    )
-    return EXIT_OK
+    summary = {"items": len(items), "posted_messages": posted}
+    if config.mdx.get("enabled"):
+        summary["mdx_file"] = mdx_file
+        summary["mdx_error"] = mdx_error
+    store.record_run(conn, "report", summary)
+    return EXIT_MDX if mdx_error else EXIT_OK
+
+
+def _publish_mdx(
+    report_text: str, config: Config, now: datetime
+) -> tuple[str | None, str | None]:
+    """Generate, validate, and push the MDX digest for a just-posted report.
+    Returns (filename, None) on success, (None, error) on failure, and
+    (None, None) when disabled. Never raises: Slack already succeeded, so the
+    caller must still mark the batch reported."""
+    if not config.mdx.get("enabled"):
+        return None, None
+    try:
+        date_iso = mdx.date_iso_for(now)
+        raw = mdx.generate(report_text, config, date_iso)
+        content = mdx.validate(mdx.strip_fences(raw), date_iso, report_text)
+        filename = mdx.filename_for(now)
+        site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
+        path = publish.publish(content, filename, site_repo, filename.removesuffix(".mdx"))
+    except Exception as e:
+        print(f"MDX publish failure: {e}", file=sys.stderr)
+        return None, str(e)[:500]
+    print(f"published {path}")
+    return filename, None

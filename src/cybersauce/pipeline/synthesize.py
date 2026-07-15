@@ -13,7 +13,9 @@ NO_RELEVANT_ITEMS = "NO_RELEVANT_ITEMS"
 _FENCE_RE = re.compile(r"```(?:json)?\s*\{.*$", re.S)
 
 
-def synthesize(prompt: str, config: Config, model: str | None = None) -> str:
+def synthesize(
+    prompt: str, config: Config, model: str | None = None, max_tokens: int = 3000
+) -> str:
     client = OpenAI(
         api_key=require_env("OPENROUTER_API_KEY"),
         base_url=config.base_url,
@@ -21,7 +23,7 @@ def synthesize(prompt: str, config: Config, model: str | None = None) -> str:
     resp = client.chat.completions.create(
         model=model or config.model,
         messages=[{"role": "user", "content": prompt}],
-        max_tokens=3000,
+        max_tokens=max_tokens,
         temperature=0.3,
     )
     content = resp.choices[0].message.content

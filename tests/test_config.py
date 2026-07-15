@@ -138,6 +138,22 @@ def test_unknown_discovery_adapter_rejected(tmp_path):
         load_config(tmp_path)
 
 
+def test_mdx_block_round_trip(tmp_path):
+    write(
+        tmp_path,
+        "config.yaml",
+        VALID_CONFIG + "mdx:\n  enabled: true\n  site_repo: ../site\n",
+    )
+    cfg = load_config(tmp_path)
+    assert cfg.mdx == {"enabled": True, "site_repo": "../site"}
+
+
+def test_mdx_block_absent_defaults_empty(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG)
+    cfg = load_config(tmp_path)
+    assert cfg.mdx == {}
+
+
 def test_require_env(monkeypatch):
     monkeypatch.delenv("CYBERSAUCE_TEST_VAR", raising=False)
     with pytest.raises(ConfigError, match="CYBERSAUCE_TEST_VAR"):

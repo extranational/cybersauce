@@ -13,6 +13,8 @@ Exit codes (for Hermes):
   1  configuration error
   2  LLM failure
   3  Slack failure
+  4  MDX generation/validation/publish failure (Slack already posted;
+     items marked reported — the digest just never reached the website)
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ EXIT_OK = 0
 EXIT_CONFIG = 1
 EXIT_LLM = 2
 EXIT_SLACK = 3
+EXIT_MDX = 4
 
 
 def main() -> int:

@@ -64,3 +64,6 @@ class Config:
     # {"max_per_run": 10, "history_days": 30, "title_similarity": 0.6,
     #  "model": optional override}
     curation: dict = field(default_factory=dict)
+    # MDX publishing to the site's digest feed. Empty dict = disabled.
+    # {"enabled": True, "site_repo": "../site", "model": optional override}
+    mdx: dict = field(default_factory=dict)

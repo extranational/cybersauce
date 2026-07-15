@@ -1,0 +1,212 @@
+"""Generate and validate a Digest Feed MDX digest from the posted Slack report.
+
+The LLM writes the complete file (frontmatter + body) per
+docs/digest-feed-authoring-spec.md; validate() enforces the
+spec strictly before anything is written, because a malformed file blocks the
+the site's Cloudflare Pages deploy. URLs are only trusted if they appear in the
+source Slack report (anti-fabrication).
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from cybersauce.models import Config
+from cybersauce.pipeline.synthesize import synthesize
+from cybersauce.report_context import render
+
+# Must match the site category registry (src/content/digests-categories.ts).
+CATEGORIES = frozenset(
+    {
+        "Active Exploits & Incidents",
+        "Vulnerabilities & CVEs",
+        "Threat Research & Deep Dives",
+        "Vendor Bulletins & Advisories",
+        "Lesser-Known / Under-Reported",
+    }
+)
+TITLE_MAX = 70
+EXCERPT_MAX = 160
+
+_ALLOWED_KEYS = {"title", "excerpt", "date", "top_category", "description", "top_stories", "draft"}
+_REQUIRED_KEYS = ("title", "excerpt", "date", "top_category")
+
+_UNESCAPED_BRACE_RE = re.compile(r"(?<!\\)[{}]")
+_HTML_RE = re.compile(r"<[A-Za-z/!]")
+_BODY_LINK_RE = re.compile(r"\]\((https?://[^)\s]+)\)")
+
+
+class MdxValidationError(Exception):
+    """All rule violations for one generated file, joined into one message."""
+
+    def __init__(self, violations: list[str]):
+        self.violations = violations
+        super().__init__("; ".join(violations))
+
+
+def load_template(root: Path) -> str:
+    return (root / "prompts" / "mdx.md").read_text(encoding="utf-8")
+
+
+def build_prompt(template: str, report: str, date_iso: str) -> str:
+    return render(template, {"report": report, "date_iso": date_iso})
+
+
+def generate(report: str, config: Config, date_iso: str) -> str:
+    prompt = build_prompt(load_template(config.root), report, date_iso)
+    return synthesize(
+        prompt, config, model=config.mdx.get("model"), max_tokens=4000
+    )
+
+
+def strip_fences(text: str) -> str:
+    """Remove a wrapping ```mdx / ``` fence the model may emit out of habit."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+    if text.rstrip().endswith("```"):
+        text = text.rstrip()[:-3]
+    return text.strip()
+
+
+def filename_for(now: datetime) -> str:
+    return now.strftime("%Y-%m-%d-%H%M") + ".mdx"
+
+
+def date_iso_for(now: datetime) -> str:
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def validate(text: str, expected_date: str, source_report: str) -> str:
+    """Return the normalized file content (single trailing newline) or raise
+    MdxValidationError listing every violation."""
+    violations: list[str] = []
+    text = text.strip()
+
+    if not text.startswith("---\n"):
+        raise MdxValidationError(["missing frontmatter delimiters"])
+    end = text.find("\n---\n", 4)
+    if end == -1:
+        if text.endswith("\n---"):
+            end = len(text) - 4
+        else:
+            raise MdxValidationError(["missing closing frontmatter delimiter"])
+    raw_front = text[4:end]
+    body = text[end + 5 :].strip()
+
+    try:
+        front = yaml.safe_load(raw_front)
+    except yaml.YAMLError as e:
+        raise MdxValidationError([f"frontmatter is not valid YAML: {e}"]) from e
+    if not isinstance(front, dict):
+        raise MdxValidationError(["frontmatter is not valid YAML mapping"])
+
+    unknown = sorted(set(front) - _ALLOWED_KEYS)
+    if unknown:
+        violations.append(f"unknown frontmatter key(s): {', '.join(unknown)}")
+    for key in _REQUIRED_KEYS:
+        if key not in front:
+            violations.append(f"missing required frontmatter key: {key}")
+
+    title = front.get("title")
+    if "title" in front:
+        if not isinstance(title, str) or not title.strip():
+            violations.append("title must be a non-empty string")
+        elif len(title) > TITLE_MAX:
+            violations.append(f"title exceeds {TITLE_MAX} chars")
+        elif "CyberSauce Intel" in title or title[0].isdigit():
+            violations.append("title must be the top story's headline, not a generic/timestamped label")
+
+    excerpt = front.get("excerpt")
+    if "excerpt" in front:
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            violations.append("excerpt must be a non-empty string")
+        elif len(excerpt) > EXCERPT_MAX:
+            violations.append(f"excerpt exceeds {EXCERPT_MAX} chars")
+
+    if "date" in front:
+        date = front["date"]
+        if not isinstance(date, str):
+            violations.append("date must be quoted (YAML parsed it as a datetime)")
+        elif date != expected_date:
+            violations.append(f"date must be exactly {expected_date!r}, got {date!r}")
+
+    if "top_category" in front and front["top_category"] not in CATEGORIES:
+        violations.append(
+            f"top_category {front.get('top_category')!r} is not a registry key"
+        )
+
+    if "description" in front and (
+        not isinstance(front["description"], str) or not front["description"].strip()
+    ):
+        violations.append("description must be a non-empty string when present")
+
+    if "draft" in front and not isinstance(front["draft"], bool):
+        violations.append("draft must be a boolean when present")
+
+    if "top_stories" in front:
+        violations.extend(_check_top_stories(front["top_stories"], source_report))
+
+    violations.extend(_check_body(body, source_report))
+
+    if violations:
+        raise MdxValidationError(violations)
+    return text + "\n"
+
+
+def _url_in_report(url: str, source_report: str) -> bool:
+    return url.rstrip("/") in source_report
+
+
+def _check_top_stories(stories, source_report: str) -> list[str]:
+    if not isinstance(stories, list) or not stories:
+        return ["top_stories must be a non-empty list when present"]
+    violations = []
+    for i, entry in enumerate(stories):
+        where = f"top_stories[{i}]"
+        if not isinstance(entry, dict):
+            violations.append(f"{where} is not a mapping")
+            continue
+        unknown = sorted(set(entry) - {"title", "url", "summary"})
+        if unknown:
+            violations.append(f"{where} has unknown key(s): {', '.join(unknown)}")
+        if not isinstance(entry.get("title"), str) or not entry.get("title", "").strip():
+            violations.append(f"{where} needs a non-empty title")
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            violations.append(f"{where} needs a non-empty summary")
+        elif "](" in summary or "<" in summary:
+            violations.append(f"{where} summary must be plain text (no markdown/links)")
+        if "url" in entry:
+            url = entry["url"]
+            if not isinstance(url, str) or not url.startswith("http"):
+                violations.append(f"{where} url must be an http(s) URL")
+            elif not _url_in_report(url, source_report):
+                violations.append(
+                    f"{where} url {url!r} does not appear in the source report (possible fabrication)"
+                )
+    return violations
+
+
+def _check_body(body: str, source_report: str) -> list[str]:
+    if not body:
+        return ["body is empty"]
+    violations = []
+    for line in body.splitlines():
+        if re.match(r"^#\s", line):
+            violations.append(f"body contains an h1 line (headings start at ##): {line!r}")
+        if re.match(r"^(import|export)\s", line):
+            violations.append(f"body contains an import/export line: {line!r}")
+    if _HTML_RE.search(body):
+        violations.append("body contains raw HTML/JSX or an autolink ('<' + tag)")
+    if _UNESCAPED_BRACE_RE.search(body):
+        violations.append("body contains an unescaped brace ('{' or '}' must be escaped in MDX)")
+    for url in _BODY_LINK_RE.findall(body):
+        if not _url_in_report(url, source_report):
+            violations.append(
+                f"body link {url!r} does not appear in the source report (possible fabrication)"
+            )
+    return violations

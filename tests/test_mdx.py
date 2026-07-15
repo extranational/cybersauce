@@ -1,0 +1,206 @@
+"""MDX generation output validation: frontmatter schema, anti-fabrication,
+body rules. Pure — no LLM, no git."""
+from datetime import datetime, timezone
+
+import pytest
+
+from cybersauce.pipeline import mdx
+
+DATE = "2026-07-14T15:00:00Z"
+
+# The Slack report the MDX is derived from; validation only trusts URLs found here.
+SOURCE_REPORT = """\
+🔐 *CyberSauce Intel — July 14, 2026 — 8:00 AM PDT*
+_Monitoring 60 sources_
+
+🔓 *VULNERABILITIES & CVEs*
+• <https://example.com/cve-2026-1234|Critical RCE in WidgetServer> `Feed A`
+CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch now.
+
+📰 *LESSER-KNOWN / UNDER-REPORTED*
+• <https://example.com/quiet-story|Quiet supply chain story> `Feed B`
+A dependency was backdoored.
+
+_⏱ Next update in ~1 hour_
+"""
+
+GOOD_MDX = f"""\
+---
+title: "Critical RCE in WidgetServer"
+excerpt: "A CVSS 9.8 unauthenticated RCE in WidgetServer headlines this run."
+date: "{DATE}"
+top_category: "Vulnerabilities & CVEs"
+top_stories:
+  - title: "Critical RCE in WidgetServer"
+    url: "https://example.com/cve-2026-1234"
+    summary: "CVE-2026-1234 allows unauthenticated remote code execution."
+  - title: "Quiet supply chain story"
+    summary: "A dependency was backdoored."
+---
+
+## 🔓 VULNERABILITIES & CVEs
+
+- [Critical RCE in WidgetServer](https://example.com/cve-2026-1234) — Feed A
+CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch now.
+
+## 📰 LESSER-KNOWN / UNDER-REPORTED
+
+- [Quiet supply chain story](https://example.com/quiet-story) — Feed B
+A dependency was backdoored.
+"""
+
+
+def check(text=GOOD_MDX, date=DATE, source=SOURCE_REPORT):
+    return mdx.validate(text, date, source)
+
+
+def errors_of(text, date=DATE, source=SOURCE_REPORT) -> str:
+    with pytest.raises(mdx.MdxValidationError) as exc:
+        mdx.validate(text, date, source)
+    return str(exc.value)
+
+
+def swap(old, new):
+    assert old in GOOD_MDX
+    return GOOD_MDX.replace(old, new)
+
+
+def test_good_mdx_passes_and_is_normalized():
+    out = check()
+    assert out.startswith("---\n")
+    assert out.endswith("\n") and not out.endswith("\n\n")
+
+
+def test_strip_fences_removes_wrapper():
+    fenced = "```mdx\n" + GOOD_MDX + "```\n"
+    assert mdx.strip_fences(fenced) == GOOD_MDX.strip()
+    fenced_bare = "```\n" + GOOD_MDX + "\n```"
+    assert mdx.strip_fences(fenced_bare) == GOOD_MDX.strip()
+    assert mdx.strip_fences(GOOD_MDX) == GOOD_MDX.strip()
+
+
+def test_missing_delimiters_rejected():
+    assert "frontmatter" in errors_of("no frontmatter here")
+
+
+def test_invalid_yaml_rejected():
+    assert "YAML" in errors_of(swap('title: "Critical', 'title: ["Critical'))
+
+
+def test_missing_required_fields_rejected():
+    msg = errors_of(swap('excerpt: "A CVSS 9.8 unauthenticated RCE in WidgetServer headlines this run."\n', ""))
+    assert "excerpt" in msg
+
+
+def test_unknown_key_rejected():
+    assert "author" in errors_of(swap("top_category:", "author: bot\ntop_category:"))
+
+
+def test_title_too_long_rejected():
+    long_title = "X" * 71
+    assert "title" in errors_of(swap('title: "Critical RCE in WidgetServer"', f'title: "{long_title}"'))
+
+
+def test_generic_title_rejected():
+    assert "title" in errors_of(
+        swap('title: "Critical RCE in WidgetServer"', 'title: "CyberSauce Intel — July 14"')
+    )
+
+
+def test_leading_digit_title_rejected():
+    assert "title" in errors_of(
+        swap('title: "Critical RCE in WidgetServer"', 'title: "2026-07-14 digest"')
+    )
+
+
+def test_excerpt_too_long_rejected():
+    assert "excerpt" in errors_of(
+        swap(
+            'excerpt: "A CVSS 9.8 unauthenticated RCE in WidgetServer headlines this run."',
+            f'excerpt: "{"y" * 161}"',
+        )
+    )
+
+
+def test_unquoted_date_rejected():
+    assert "quoted" in errors_of(swap(f'date: "{DATE}"', f"date: {DATE}"))
+
+
+def test_wrong_date_rejected():
+    assert "date" in errors_of(swap(f'date: "{DATE}"', 'date: "2026-01-01T00:00:00Z"'))
+
+
+def test_near_miss_category_rejected():
+    assert "top_category" in errors_of(
+        swap('top_category: "Vulnerabilities & CVEs"', 'top_category: "Vulnerabilities and CVEs"')
+    )
+
+
+def test_top_story_missing_summary_rejected():
+    assert "summary" in errors_of(
+        swap('    summary: "A dependency was backdoored."\n---', "---")
+    )
+
+
+def test_fabricated_frontmatter_url_rejected():
+    assert "url" in errors_of(
+        swap(
+            'url: "https://example.com/cve-2026-1234"',
+            'url: "https://fabricated.example.com/story"',
+        )
+    )
+
+
+def test_fabricated_body_url_rejected():
+    assert "link" in errors_of(
+        swap(
+            "[Quiet supply chain story](https://example.com/quiet-story)",
+            "[Quiet supply chain story](https://made-up.example.net/x)",
+        )
+    )
+
+
+def test_trailing_slash_url_still_matches():
+    check(swap(
+        'url: "https://example.com/cve-2026-1234"',
+        'url: "https://example.com/cve-2026-1234/"',
+    ))
+
+
+def test_body_h1_rejected():
+    assert "h1" in errors_of(GOOD_MDX + "\n# Top-level heading\n")
+
+
+def test_body_import_rejected():
+    assert "import" in errors_of(GOOD_MDX + "\nimport Chart from './chart'\n")
+
+
+def test_body_html_rejected():
+    assert "HTML" in errors_of(GOOD_MDX + "\n<div>hi</div>\n")
+
+
+def test_body_unescaped_brace_rejected():
+    msg = errors_of(GOOD_MDX + "\nA config value {like_this} breaks MDX.\n")
+    assert "brace" in msg
+
+
+def test_body_escaped_brace_allowed():
+    check(GOOD_MDX + "\nA config value \\{like\\_this\\} is fine.\n")
+
+
+def test_empty_body_rejected():
+    head, _, _ = GOOD_MDX.partition("\n\n## ")
+    assert "body" in errors_of(head + "\n")
+
+
+def test_all_violations_collected():
+    bad = swap('top_category: "Vulnerabilities & CVEs"', 'top_category: "Nope"')
+    bad = bad.replace(f'date: "{DATE}"', 'date: "1999-01-01T00:00:00Z"')
+    msg = errors_of(bad)
+    assert "top_category" in msg and "date" in msg
+
+
+def test_filename_and_date_iso():
+    now = datetime(2026, 7, 14, 15, 3, 21, tzinfo=timezone.utc)
+    assert mdx.filename_for(now) == "2026-07-14-1503.mdx"
+    assert mdx.date_iso_for(now) == "2026-07-14T15:03:21Z"

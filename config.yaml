@@ -35,6 +35,15 @@ curation:
   title_similarity: 0.6     # difflib ratio counted as story overlap
   # model: openai/gpt-4.1   # optional override for verdict calls
 
+# MDX publishing to the site's digest feed (example.com/digests).
+# After each successful Slack post, a second LLM call converts the report to an
+# MDX digest which is validated, committed, and pushed to site main.
+# Omit this block or set enabled: false to disable.
+mdx:
+  enabled: true
+  site_repo: ../site      # site checkout, relative to this repo's root
+  # model: openai/gpt-4.1   # optional override for the MDX call
+
 # X/Twitter via Nitter is best-effort; leave disabled until instance rotation proves out.
 # When disabled, nitter-type sources are skipped even if individually enabled.
 nitter_enabled: false

@@ -76,6 +76,7 @@ def load_config(root: Path) -> Config:
         items_retention_days=int(data.get("items_retention_days", 90)),
         discovery=discovery,
         curation=curation,
+        mdx=dict(data.get("mdx") or {}),
     )
 
 

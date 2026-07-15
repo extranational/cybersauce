@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cybersauce.pipeline import synthesize as synth_mod
 from cybersauce.pipeline.synthesize import clean_report
 from cybersauce.report_context import (
     build_context,
@@ -50,6 +51,36 @@ def test_items_json_truncated_and_excludes_raw_html():
     text = items_to_json(items)
     assert len(text) <= 28_000
     assert "raw_html" not in text
+
+
+def test_synthesize_passes_max_tokens(monkeypatch):
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+
+            class Msg:
+                content = "ok"
+
+            class Choice:
+                message = Msg()
+
+            class Resp:
+                choices = [Choice()]
+
+            return Resp()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.chat = type("Chat", (), {"completions": FakeCompletions()})()
+
+    monkeypatch.setattr(synth_mod, "OpenAI", FakeClient)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    assert synth_mod.synthesize("p", make_config()) == "ok"
+    assert captured["max_tokens"] == 3000  # default unchanged
+    synth_mod.synthesize("p", make_config(), max_tokens=4000)
+    assert captured["max_tokens"] == 4000
 
 
 def test_clean_report_passthrough():

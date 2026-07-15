@@ -52,7 +52,7 @@ uv run cybersauce candidates approve <id> # <id> = the #N from 'candidates list'
 uv run cybersauce candidates reject <id>
 ```
 
-Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure. On LLM/Slack failure nothing is marked reported, so the next hourly run retries the same items. Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.
+Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure, `4` MDX publish failure. On LLM/Slack failure nothing is marked reported, so the next hourly run retries the same items. On MDX failure (exit `4`) the Slack post already succeeded, so items ARE marked reported and are not retried — that digest just never reaches the website (backfill manually via `scripts/export_slack_history.py`). Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.
 
 ### Hermes / cron
 
