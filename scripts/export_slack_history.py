@@ -17,6 +17,8 @@ Usage:
     uv run scripts/export_slack_history.py --dry-run
     uv run scripts/export_slack_history.py
     uv run scripts/export_slack_history.py --out ../site/content/digests --force
+    uv run scripts/export_slack_history.py --since 2026-07-01T00:00:00Z
+    uv run scripts/export_slack_history.py --between 2026-07-01T00:00:00Z 2026-07-08T00:00:00Z
 
 Requires SLACK_BOT_TOKEN in .env with the channels:history scope
 (groups:history if the channel is private).
@@ -94,7 +96,13 @@ class Report:
         return "\n".join(self.chunks)
 
 
-def _history_page(client: WebClient, channel: str, cursor: str | None, oldest: float | None):
+def _history_page(
+    client: WebClient,
+    channel: str,
+    cursor: str | None,
+    oldest: float | None,
+    latest: float | None,
+):
     """One page; small limit and retries because large responses can be
     truncated mid-read (http.client.IncompleteRead)."""
     import http.client
@@ -103,6 +111,8 @@ def _history_page(client: WebClient, channel: str, cursor: str | None, oldest: f
     kwargs = {"channel": channel, "limit": 25, "cursor": cursor}
     if oldest is not None:
         kwargs["oldest"] = f"{oldest:.6f}"
+    if latest is not None:
+        kwargs["latest"] = f"{latest:.6f}"
     for attempt in range(3):
         try:
             return client.conversations_history(**kwargs)
@@ -112,7 +122,7 @@ def _history_page(client: WebClient, channel: str, cursor: str | None, oldest: f
             time.sleep(1 + attempt)
 
 
-def parse_since(value: str) -> float:
+def parse_datetime(value: str, flag: str) -> float:
     """Parse an ISO 8601 date/time (e.g. '2026-07-01' or
     '2026-07-01T14:00:00Z') into a UTC Unix timestamp. Naive values are
     assumed to already be UTC."""
@@ -122,22 +132,27 @@ def parse_since(value: str) -> float:
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
-        sys.exit(f"--since value {value!r} is not a valid ISO 8601 date/time")
+        sys.exit(f"{flag} value {value!r} is not a valid ISO 8601 date/time")
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.timestamp()
 
 
-def fetch_messages(client: WebClient, channel: str, since_ts: float | None = None) -> list[dict]:
+def fetch_messages(
+    client: WebClient,
+    channel: str,
+    since_ts: float | None = None,
+    until_ts: float | None = None,
+) -> list[dict]:
     """Channel messages, oldest first. Slack returns pages newest-first and
-    paginates backwards in time, so with since_ts set we ask the API to bound
-    results server-side (`oldest`) and also stop paging as soon as a message
+    paginates backwards in time, so we ask the API to bound results
+    server-side (`oldest`/`latest`) and also stop paging as soon as a message
     older than since_ts is seen, rather than walking the full history."""
     messages: list[dict] = []
     cursor: str | None = None
     while True:
         try:
-            resp = _history_page(client, channel, cursor, since_ts)
+            resp = _history_page(client, channel, cursor, since_ts, until_ts)
         except SlackApiError as e:
             err = e.response["error"]
             if err == "missing_scope":
@@ -155,9 +170,12 @@ def fetch_messages(client: WebClient, channel: str, since_ts: float | None = Non
                 if float(msg["ts"]) < since_ts:
                     hit_cutoff = True
                     break
-                messages.append(msg)
+                if until_ts is None or float(msg["ts"]) <= until_ts:
+                    messages.append(msg)
             if hit_cutoff:
                 break
+        elif until_ts is not None:
+            messages.extend(msg for msg in page if float(msg["ts"]) <= until_ts)
         else:
             messages.extend(page)
         cursor = resp.get("response_metadata", {}).get("next_cursor")
@@ -351,7 +369,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"Output dir (default: {DEFAULT_OUT})")
     parser.add_argument("--dry-run", action="store_true", help="List what would be written, write nothing")
     parser.add_argument("--force", action="store_true", help="Overwrite existing files")
-    parser.add_argument(
+    window = parser.add_mutually_exclusive_group()
+    window.add_argument(
         "--since",
         help=(
             "Only export messages newer than this UTC date/time (ISO 8601, "
@@ -359,8 +378,23 @@ def main() -> None:
             "stops once it reaches an older message."
         ),
     )
+    window.add_argument(
+        "--between",
+        nargs=2,
+        metavar=("A", "B"),
+        help=(
+            "Only export messages between these two UTC date/times (ISO 8601, "
+            "same format as --since), in either order. Reads from newest and "
+            "stops once it reaches a message older than the earlier one."
+        ),
+    )
     args = parser.parse_args()
-    since_ts = parse_since(args.since) if args.since else None
+    if args.between:
+        a, b = (parse_datetime(v, "--between") for v in args.between)
+        since_ts, until_ts = min(a, b), max(a, b)
+    else:
+        since_ts = parse_datetime(args.since, "--since") if args.since else None
+        until_ts = None
 
     load_dotenv(REPO_ROOT / ".env")
     token = os.environ.get("SLACK_BOT_TOKEN")
@@ -372,7 +406,7 @@ def main() -> None:
         config = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
         channel = config["slack_channel"]
 
-    messages = fetch_messages(WebClient(token=token), channel, since_ts=since_ts)
+    messages = fetch_messages(WebClient(token=token), channel, since_ts=since_ts, until_ts=until_ts)
     reports = group_reports(messages)
     print(f"{len(messages)} messages -> {len(reports)} reports")
 
