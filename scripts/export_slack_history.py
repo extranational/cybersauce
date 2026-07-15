@@ -94,28 +94,50 @@ class Report:
         return "\n".join(self.chunks)
 
 
-def _history_page(client: WebClient, channel: str, cursor: str | None):
+def _history_page(client: WebClient, channel: str, cursor: str | None, oldest: float | None):
     """One page; small limit and retries because large responses can be
     truncated mid-read (http.client.IncompleteRead)."""
     import http.client
     import time
 
+    kwargs = {"channel": channel, "limit": 25, "cursor": cursor}
+    if oldest is not None:
+        kwargs["oldest"] = f"{oldest:.6f}"
     for attempt in range(3):
         try:
-            return client.conversations_history(channel=channel, limit=25, cursor=cursor)
+            return client.conversations_history(**kwargs)
         except http.client.IncompleteRead:
             if attempt == 2:
                 raise
             time.sleep(1 + attempt)
 
 
-def fetch_messages(client: WebClient, channel: str) -> list[dict]:
-    """All channel messages, oldest first."""
+def parse_since(value: str) -> float:
+    """Parse an ISO 8601 date/time (e.g. '2026-07-01' or
+    '2026-07-01T14:00:00Z') into a UTC Unix timestamp. Naive values are
+    assumed to already be UTC."""
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        sys.exit(f"--since value {value!r} is not a valid ISO 8601 date/time")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def fetch_messages(client: WebClient, channel: str, since_ts: float | None = None) -> list[dict]:
+    """Channel messages, oldest first. Slack returns pages newest-first and
+    paginates backwards in time, so with since_ts set we ask the API to bound
+    results server-side (`oldest`) and also stop paging as soon as a message
+    older than since_ts is seen, rather than walking the full history."""
     messages: list[dict] = []
     cursor: str | None = None
     while True:
         try:
-            resp = _history_page(client, channel, cursor)
+            resp = _history_page(client, channel, cursor, since_ts)
         except SlackApiError as e:
             err = e.response["error"]
             if err == "missing_scope":
@@ -126,7 +148,18 @@ def fetch_messages(client: WebClient, channel: str) -> list[dict]:
             if err == "not_in_channel":
                 sys.exit("Bot is not a member of the channel; /invite it first.")
             sys.exit(f"Slack API error: {err}")
-        messages.extend(resp["messages"])
+        page = resp["messages"]
+        if since_ts is not None:
+            hit_cutoff = False
+            for msg in page:
+                if float(msg["ts"]) < since_ts:
+                    hit_cutoff = True
+                    break
+                messages.append(msg)
+            if hit_cutoff:
+                break
+        else:
+            messages.extend(page)
         cursor = resp.get("response_metadata", {}).get("next_cursor")
         if not cursor:
             break
@@ -162,9 +195,15 @@ def group_reports(messages: list[dict]) -> list[Report]:
 
 LINK_LABEL_RE = re.compile(r"<(https?://[^>|]+)\|([^>]*)>")
 LINK_BARE_RE = re.compile(r"<(https?://[^>|]+)>")
+# Any other Slack angle-bracket syntax left over (<@U123>, <#C123|general>,
+# <mailto:a@b|a@b>) — drop the brackets so no raw '<' survives into MDX,
+# which the build treats as JSX/an autolink.
+OTHER_ANGLE_RE = re.compile(r"<([^<>]+)>")
 BOLD_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
 STRIKE_RE = re.compile(r"(?<!~)~([^~\n]+)~(?!~)")
 BULLET_RE = re.compile(r"^(\s*)•\s*")
+# A converted list item: "- [Title](url) ..." (source label / summary may follow).
+ITEM_RE = re.compile(r"^- \[(?P<title>[^\]]+)\]\((?P<url>[^)]+)\)")
 
 
 def unescape_entities(text: str) -> str:
@@ -182,6 +221,7 @@ def replace_shortcodes(line: str) -> str:
 def convert_line(line: str) -> str:
     line = LINK_LABEL_RE.sub(lambda m: f"[{m.group(2)}]({m.group(1)})", line)
     line = LINK_BARE_RE.sub(lambda m: m.group(1), line)
+    line = OTHER_ANGLE_RE.sub(lambda m: m.group(1).split("|")[-1], line)
     line = unescape_entities(line)
     m = SECTION_HEADER_RE.match(line)
     if m:
@@ -211,6 +251,15 @@ def convert_body(text: str) -> tuple[str, str | None]:
 
 
 MD_STRIP_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)|[*_`~\\]")
+TITLE_MAX = 70
+EXCERPT_MAX = 160
+MAX_TOP_STORIES = 5
+
+
+def plain_text(s: str) -> str:
+    """Strip Markdown formatting/links down to plain prose (for excerpt and
+    top_stories[].summary, which the authoring spec requires be plain text)."""
+    return MD_STRIP_RE.sub(lambda m: m.group(1) or "", s).strip()
 
 
 def make_excerpt(body: str) -> str:
@@ -218,10 +267,42 @@ def make_excerpt(body: str) -> str:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        plain = MD_STRIP_RE.sub(lambda m: m.group(1) or "", line).lstrip("- ").strip()
+        plain = plain_text(line).lstrip("- ").strip()
         if plain:
-            return plain[:157] + "..." if len(plain) > 160 else plain
+            return plain[: EXCERPT_MAX - 3] + "..." if len(plain) > EXCERPT_MAX else plain
     return "CyberSauce intel digest."
+
+
+def fit_title(title: str, max_len: int = TITLE_MAX) -> str:
+    """Headline verbatim if it fits; otherwise trim at a word boundary (no
+    ellipsis, no mid-word cut) per the authoring spec."""
+    title = title.strip()
+    if len(title) <= max_len:
+        return title
+    truncated = title[:max_len].rsplit(" ", 1)[0]
+    return truncated.rstrip(" -–—:,") or title[:max_len]
+
+
+def parse_items(body: str) -> list[dict]:
+    """Pull [{title, url, summary}] out of the converted body, in document
+    order (i.e. section-priority order), for use as top_stories candidates."""
+    items: list[dict] = []
+    current: dict | None = None
+    for line in body.split("\n"):
+        if line.startswith("## "):
+            current = None
+            continue
+        m = ITEM_RE.match(line)
+        if m:
+            current = {"title": m.group("title").strip(), "url": m.group("url").strip(), "summary": ""}
+            items.append(current)
+            continue
+        if not line.strip():
+            current = None
+            continue
+        if current is not None:
+            current["summary"] = f"{current['summary']} {line.strip()}".strip()
+    return items
 
 
 def yaml_quote(s: str) -> str:
@@ -229,25 +310,38 @@ def yaml_quote(s: str) -> str:
 
 
 def render_mdx(report: Report) -> tuple[str, str]:
-    """Returns (filename, file content)."""
+    """Returns (filename, file content), following the frontmatter schema and
+    validation rules in docs/digest-feed-authoring-spec.md
+    (enforced at publish time by cybersauce.pipeline.mdx.validate)."""
     dt = datetime.fromtimestamp(report.ts, tz=timezone.utc)
     filename = dt.strftime("%Y-%m-%d-%H%M") + ".mdx"
     body, first_section = convert_body(report.text)
     category = CATEGORY_MAP.get(first_section or "", FALLBACK_CATEGORY)
-    # Placeholder title/top_category only — the authoring spec wants the top
-    # story's headline as the title plus a curated top_stories list, which
-    # requires editorial judgment after export.
-    title = f"Digest Feed — {dt.strftime('%B')} {dt.day}, {dt.year} {dt.strftime('%H:%M')} UTC"
-    frontmatter = "\n".join(
-        [
-            "---",
-            f"title: {yaml_quote(title)}",
-            f"excerpt: {yaml_quote(make_excerpt(body))}",
-            f'date: "{dt.strftime("%Y-%m-%dT%H:%M:%SZ")}"',
-            f"top_category: {yaml_quote(category)}",
-            "---",
-        ]
-    )
+
+    items = parse_items(body)
+    top_stories = items[:MAX_TOP_STORIES]
+    # title must be the top story's headline verbatim (trimmed to fit), never
+    # a generic "CyberSauce Intel — <timestamp>" label.
+    title = fit_title(top_stories[0]["title"]) if top_stories else f"CyberSauce Digest — {dt.strftime('%B')} {dt.day}, {dt.year}"
+
+    frontmatter_lines = [
+        "---",
+        f"title: {yaml_quote(title)}",
+        f"excerpt: {yaml_quote(make_excerpt(body))}",
+        f'date: "{dt.strftime("%Y-%m-%dT%H:%M:%SZ")}"',
+        f"top_category: {yaml_quote(category)}",
+    ]
+    if top_stories:
+        frontmatter_lines.append("top_stories:")
+        for story in top_stories:
+            frontmatter_lines.append(f'  - title: {yaml_quote(story["title"])}')
+            if story["url"]:
+                frontmatter_lines.append(f'    url: {yaml_quote(story["url"])}')
+            summary = plain_text(story["summary"]) or "See source for details."
+            frontmatter_lines.append(f'    summary: {yaml_quote(summary)}')
+    frontmatter_lines.append("---")
+
+    frontmatter = "\n".join(frontmatter_lines)
     return filename, f"{frontmatter}\n\n{body}"
 
 
@@ -257,7 +351,16 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"Output dir (default: {DEFAULT_OUT})")
     parser.add_argument("--dry-run", action="store_true", help="List what would be written, write nothing")
     parser.add_argument("--force", action="store_true", help="Overwrite existing files")
+    parser.add_argument(
+        "--since",
+        help=(
+            "Only export messages newer than this UTC date/time (ISO 8601, "
+            "e.g. 2026-07-01 or 2026-07-01T14:00:00Z). Reads from newest and "
+            "stops once it reaches an older message."
+        ),
+    )
     args = parser.parse_args()
+    since_ts = parse_since(args.since) if args.since else None
 
     load_dotenv(REPO_ROOT / ".env")
     token = os.environ.get("SLACK_BOT_TOKEN")
@@ -269,7 +372,7 @@ def main() -> None:
         config = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
         channel = config["slack_channel"]
 
-    messages = fetch_messages(WebClient(token=token), channel)
+    messages = fetch_messages(WebClient(token=token), channel, since_ts=since_ts)
     reports = group_reports(messages)
     print(f"{len(messages)} messages -> {len(reports)} reports")
 
