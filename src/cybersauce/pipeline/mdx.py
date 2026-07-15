@@ -35,7 +35,9 @@ _ALLOWED_KEYS = {"title", "excerpt", "date", "top_category", "description", "top
 _REQUIRED_KEYS = ("title", "excerpt", "date", "top_category")
 
 _UNESCAPED_BRACE_RE = re.compile(r"(?<!\\)[{}]")
-_HTML_RE = re.compile(r"<[A-Za-z/!]")
+# Any unescaped '<' breaks the MDX parser, not just '<'+tag: version
+# comparisons like '<= 2.10.4' or '< 2.6.0' fail too. Escape as '\<'.
+_UNESCAPED_LT_RE = re.compile(r"(?<!\\)<")
 _BODY_LINK_RE = re.compile(r"\]\((https?://[^)\s]+)\)")
 
 
@@ -200,8 +202,8 @@ def _check_body(body: str, source_report: str) -> list[str]:
             violations.append(f"body contains an h1 line (headings start at ##): {line!r}")
         if re.match(r"^(import|export)\s", line):
             violations.append(f"body contains an import/export line: {line!r}")
-    if _HTML_RE.search(body):
-        violations.append("body contains raw HTML/JSX or an autolink ('<' + tag)")
+    if _UNESCAPED_LT_RE.search(body):
+        violations.append("body contains an unescaped '<' (escape as '\\<'; covers tags, autolinks, and version comparisons like '<= 2.10.4')")
     if _UNESCAPED_BRACE_RE.search(body):
         violations.append("body contains an unescaped brace ('{' or '}' must be escaped in MDX)")
     for url in _BODY_LINK_RE.findall(body):

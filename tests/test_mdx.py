@@ -176,7 +176,16 @@ def test_body_import_rejected():
 
 
 def test_body_html_rejected():
-    assert "HTML" in errors_of(GOOD_MDX + "\n<div>hi</div>\n")
+    assert "unescaped '<'" in errors_of(GOOD_MDX + "\n<div>hi</div>\n")
+
+
+def test_body_version_comparison_rejected():
+    # '<= 2.10.4' / '< 2.6.0' break MDX just like a tag does.
+    assert "unescaped '<'" in errors_of(GOOD_MDX + "\nGravity Forms <= 2.10.4 is affected.\n")
+
+
+def test_body_escaped_lt_allowed():
+    check(GOOD_MDX + "\nGravity Forms \\<= 2.10.4 is affected.\n")
 
 
 def test_body_unescaped_brace_rejected():
