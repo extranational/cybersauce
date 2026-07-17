@@ -61,3 +61,32 @@ def test_lookup_disabled_skips_http(tmp_path):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     assert cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path, nvd_enabled=False), client) == {}
     conn.close()
+
+
+def test_roundup_normal_volume():
+    entries = [
+        cve.CveInfo("CVE-2026-1111", 9.8, "Ivanti", "EPMM", kev=True, link="https://n.test/1"),
+        cve.CveInfo("CVE-2026-2222", None, "", "", link=""),
+    ]
+    text = cve.build_roundup(entries)
+    lines = text.split("\n")
+    assert lines[0] == "`CVE-2026-1111` — Ivanti EPMM — CVSS 9.8 — <https://n.test/1|details> [KEV]"
+    assert lines[1] == "`CVE-2026-2222` — CVSS —"
+
+
+def test_roundup_high_volume_rolls_up_by_vendor():
+    entries = [cve.CveInfo(f"CVE-2026-{i:04d}", 5.0 + i / 10, "Ivanti", "EPMM") for i in range(16)]
+    entries[0].kev = True
+    text = cve.build_roundup(entries, rollup_threshold=15)
+    assert text == "*Ivanti*: 16 CVEs (worst 6.5, 1 in KEV)"
+
+
+def test_entries_from_items_kev_title_parsing():
+    from cybersauce.pipeline.triage import TriageResult
+    row = {"key": "k1", "title": "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
+           "link": "https://nvd.nist.gov/vuln/detail/CVE-2026-1111"}
+    results = {"k1": TriageResult(impact=8, cve_ids=["CVE-2026-1111"], cluster="x", kind="cve")}
+    [entry] = cve.entries_from_items([row], results, {})
+    assert entry.kev is True
+    assert entry.vendor == "Ivanti" and entry.product == "EPMM"
+    assert entry.link == "https://nvd.nist.gov/vuln/detail/CVE-2026-1111"

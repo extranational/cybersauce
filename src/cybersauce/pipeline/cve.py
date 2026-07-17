@@ -77,3 +77,69 @@ def lookup(
         store.cve_cache_put(conn, cve_id, info.cvss, info.vendor, info.product)
         out[cve_id] = info
     return out
+
+
+def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> list[CveInfo]:
+    entries: dict[str, CveInfo] = {}
+    for row in rows:
+        r = results.get(row["key"])
+        if r is None or r.kind != "cve":
+            continue
+        title = row["title"]
+        is_kev = title.startswith("KEV: ")
+        kev_vendor = kev_product = ""
+        if is_kev:
+            parts = title.split(" — ")
+            if len(parts) >= 2:
+                vp = parts[1].split(" ", 1)
+                kev_vendor = vp[0]
+                kev_product = vp[1] if len(vp) > 1 else ""
+        for cve_id in r.cve_ids:
+            known = cvss_map.get(cve_id)
+            entry = entries.setdefault(
+                cve_id,
+                CveInfo(
+                    cve_id=cve_id,
+                    cvss=known.cvss if known else None,
+                    vendor=(known.vendor if known and known.vendor else kev_vendor),
+                    product=(known.product if known and known.product else kev_product),
+                    link=row["link"],
+                ),
+            )
+            entry.kev = entry.kev or is_kev
+    return list(entries.values())
+
+
+def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
+    if not entries:
+        return ""
+    entries = sorted(entries, key=lambda e: -(e.cvss if e.cvss is not None else -1))
+    if len(entries) > rollup_threshold:
+        by_vendor: dict[str, list[CveInfo]] = {}
+        for e in entries:
+            by_vendor.setdefault(e.vendor or "Other", []).append(e)
+        lines = []
+        for vendor, group in sorted(
+            by_vendor.items(),
+            key=lambda kv: -max((e.cvss if e.cvss is not None else -1) for e in kv[1]),
+        ):
+            worst = max((e.cvss for e in group if e.cvss is not None), default=None)
+            kev_count = sum(1 for e in group if e.kev)
+            detail = f"worst {worst}" if worst is not None else "no scores"
+            if kev_count:
+                detail += f", {kev_count} in KEV"
+            lines.append(f"*{vendor}*: {len(group)} CVEs ({detail})")
+        return "\n".join(lines)
+    lines = []
+    for e in entries:
+        parts = [f"`{e.cve_id}`"]
+        if e.vendor or e.product:
+            parts.append(f"{e.vendor} {e.product}".strip())
+        parts.append(f"CVSS {e.cvss if e.cvss is not None else '—'}")
+        if e.link:
+            parts.append(f"<{e.link}|details>")
+        line = " — ".join(parts)
+        if e.kev:
+            line += " [KEV]"
+        lines.append(line)
+    return "\n".join(lines)
