@@ -12,7 +12,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from cybersauce import store
+from cybersauce import runlock, store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.models import Config, Source
 from cybersauce.pipeline import mdx, publish, slack
@@ -27,6 +27,21 @@ EXIT_MDX = 4  # Slack already posted; items marked reported, digest not on the s
 
 
 def run(
+    sources: list[Source],
+    config: Config,
+    conn: sqlite3.Connection,
+    dry_run: bool = False,
+) -> int:
+    if not runlock.acquire(conn, "report"):
+        print("another report run in progress; exiting")
+        return EXIT_OK
+    try:
+        return _run_locked(sources, config, conn, dry_run)
+    finally:
+        runlock.release(conn, "report")
+
+
+def _run_locked(
     sources: list[Source],
     config: Config,
     conn: sqlite3.Connection,
