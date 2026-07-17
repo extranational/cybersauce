@@ -57,7 +57,12 @@ def run(sources: list[Source], config: Config, conn: sqlite3.Connection) -> Fetc
     return summary
 
 
-def health_table(sources: list[Source], config: Config, summary: FetchSummary) -> str:
+def health_table(
+    sources: list[Source],
+    config: Config,
+    summary: FetchSummary,
+    noise_rates: dict[str, tuple[int, int]] | None = None,
+) -> str:
     """Per-source status lines, the `fetch` subcommand's stdout."""
     failed = {e.split(":", 1)[0] for e in summary.errors}
     lines = []
@@ -68,6 +73,12 @@ def health_table(sources: list[Source], config: Config, summary: FetchSummary) -
             status = "ERROR"
         else:
             status = f"{summary.counts.get(source.name, 0)} items"
+        if noise_rates and source.name in noise_rates:
+            total, noise = noise_rates[source.name]
+            warn_rate = float(config.triage.get("noise_warn_rate", 0.3))
+            warn_min = int(config.triage.get("noise_warn_min_items", 10))
+            if total >= warn_min and total and noise / total >= warn_rate:
+                status += f"   NOISY ({noise}/{total} = {noise * 100 // total}% off-topic, 7d)"
         lines.append(f"{source.name:45s} {status}")
     for error in summary.errors:
         lines.append(f"  ! {error}")

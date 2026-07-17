@@ -76,6 +76,41 @@ def _strip_fences(text: str) -> str:
     return text
 
 
+@dataclass
+class Cluster:
+    label: str
+    impact: int
+    kind: str
+    cve_ids: list[str]
+    keys: list[str]
+    rows: list
+    low_coverage: bool = False
+    is_update: bool = False
+    update_reason: str = ""
+
+
+def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster]:
+    by_label: dict[str, Cluster] = {}
+    for row in rows:
+        r = results.get(row["key"])
+        if r is None:
+            continue
+        c = by_label.get(r.cluster)
+        if c is None:
+            c = Cluster(label=r.cluster, impact=r.impact, kind=r.kind,
+                        cve_ids=list(r.cve_ids), keys=[], rows=[])
+            by_label[r.cluster] = c
+        if r.impact > c.impact:
+            c.impact, c.kind = r.impact, r.kind
+        c.cve_ids = sorted(set(c.cve_ids) | set(r.cve_ids))
+        c.keys.append(row["key"])
+        c.rows.append(row)
+        c.low_coverage = c.low_coverage or r.low_coverage
+        if r.material_update:
+            c.is_update, c.update_reason = True, r.update_reason
+    return sorted(by_label.values(), key=lambda c: -c.impact)
+
+
 def run_triage(
     rows: list[sqlite3.Row], index_rows: list[sqlite3.Row], config: Config
 ) -> dict[str, TriageResult]:

@@ -144,7 +144,11 @@ def cmd_fetch(
             config.nitter_enabled = True
 
     summary = fetch_worker.run(sources, config, conn)
-    print(fetch_worker.health_table(sources, config, summary))
+    rates = {
+        r["source"]: (r["total"], r["noise"] or 0)
+        for r in store.source_noise_rates(conn)
+    }
+    print(fetch_worker.health_table(sources, config, summary, noise_rates=rates))
     return EXIT_OK
 
 

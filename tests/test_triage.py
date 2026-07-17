@@ -85,6 +85,22 @@ def test_run_triage_duplicate_fields(monkeypatch):
     assert results["k1"].material_update is True
 
 
+def test_build_clusters_groups_and_aggregates():
+    rows = _rows()  # k1, k2
+    results = {
+        "k1": triage.TriageResult(impact=9, cve_ids=["CVE-2026-4427"], cluster="ivanti", kind="exploit-activity"),
+        "k2": triage.TriageResult(impact=6, cve_ids=["CVE-2026-9999"], cluster="ivanti", kind="cve",
+                                   material_update=True, duplicate_of="fp1", update_reason="new CVE"),
+    }
+    [cluster] = triage.build_clusters(rows, results)
+    assert cluster.label == "ivanti"
+    assert cluster.impact == 9
+    assert cluster.kind == "exploit-activity"     # kind of max-impact member
+    assert cluster.cve_ids == ["CVE-2026-4427", "CVE-2026-9999"]
+    assert cluster.keys == ["k1", "k2"]
+    assert cluster.is_update is True and cluster.update_reason == "new CVE"
+
+
 def _config():
     from pathlib import Path
     from cybersauce.models import Config
