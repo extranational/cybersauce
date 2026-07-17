@@ -87,6 +87,7 @@ class Cluster:
     low_coverage: bool = False
     is_update: bool = False
     update_reason: str = ""
+    is_duplicate: bool = False
 
 
 def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster]:
@@ -108,6 +109,8 @@ def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster
         c.low_coverage = c.low_coverage or r.low_coverage
         if r.material_update:
             c.is_update, c.update_reason = True, r.update_reason
+        if r.duplicate_of is not None:
+            c.is_duplicate = True
     return sorted(by_label.values(), key=lambda c: -c.impact)
 
 
