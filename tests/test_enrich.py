@@ -1,8 +1,11 @@
 """Enrichment: page fetching with transient screening, URL extraction."""
+import json
+
 import httpx
 import pytest
 
 from cybersauce.pipeline import enrich
+from cybersauce.pipeline.triage import Cluster
 
 
 def _config(tmp_path):
@@ -40,3 +43,78 @@ def test_fetch_readable_hard_signal_discards_page(tmp_path):
 def test_extract_urls_dedupes():
     text = 'see https://a.test/report and <a href="https://a.test/report">x</a> https://b.test/2'
     assert enrich.extract_urls(text) == ["https://a.test/report", "https://b.test/2"]
+
+
+def _cluster():
+    row = {"key": "k1", "title": "Ivanti EPMM exploited", "link": "https://corp.test/story",
+           "summary": "Vendor advisory at https://vendor.test/adv", "raw_html": "",
+           "source": "BleepingComputer"}
+    return Cluster(label="ivanti-epmm", impact=9, kind="exploit-activity",
+                   cve_ids=["CVE-2026-4427"], keys=["k1"], rows=[row])
+
+
+def _enrich_config(tmp_path):
+    cfg = _config(tmp_path)
+    cfg.enrichment = {"enabled": True, "max_stories": 8, "max_fetches_per_story": 5}
+    cfg.paywalled_domains = ["nytimes.com"]
+    (tmp_path / "prompts").mkdir(exist_ok=True)
+    import shutil, pathlib
+    src = pathlib.Path(__file__).resolve().parents[1] / "prompts" / "enrich.md"
+    shutil.copy(src, tmp_path / "prompts" / "enrich.md")
+    return cfg
+
+
+def test_enrich_cluster_validates_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    def handler(request):
+        if "brave.com" in str(request.url):
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": "https://good.test/best", "title": "Best", "description": "d"}]}})
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text="<p>coverage body</p>")
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_out = json.dumps({"headline": "Ivanti EPMM zero-days exploited",
+                          "summary": "What happened. Why it matters. Patch now.",
+                          "best_coverage_url": "https://good.test/best",
+                          "original_source_url": "https://vendor.test/adv"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.best_coverage_url == "https://good.test/best"
+    assert result.original_source_url == "https://vendor.test/adv"  # from item summary URLs
+
+
+def test_enrich_cluster_rejects_minted_urls(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+    llm_out = json.dumps({"headline": "h", "summary": "s",
+                          "best_coverage_url": "https://minted.test/nope",
+                          "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.best_coverage_url is None      # minted URL rejected, not emitted
+    assert result.summary == "s"                 # summary still usable
+
+
+def test_enrich_cluster_llm_failure_returns_none(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    def boom(*a, **k):
+        raise RuntimeError("LLM down")
+    monkeypatch.setattr(enrich, "synthesize", boom)
+    assert enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client) is None
+
+
+def test_enrich_clusters_caps_at_max_stories(tmp_path, monkeypatch):
+    calls = []
+    def fake_enrich(cluster, config, client):
+        calls.append(cluster.label)
+        return enrich.Enrichment(headline=cluster.label, summary="s",
+                                 best_coverage_url=None, original_source_url=None)
+    monkeypatch.setattr(enrich, "enrich_cluster", fake_enrich)
+    cfg = _enrich_config(tmp_path)
+    cfg.enrichment["max_stories"] = 2
+    clusters = [Cluster(label=f"c{i}", impact=9 - i, kind="breach", cve_ids=[],
+                        keys=[], rows=[]) for i in range(4)]
+    out = enrich.enrich_clusters(clusters, cfg)
+    assert calls == ["c0", "c1"] and set(out) == {"c0", "c1"}

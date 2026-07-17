@@ -45,3 +45,104 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None
     except Exception:
         return None  # screener crash: fail CLOSED for transient pages
     return text
+
+
+@dataclass
+class Enrichment:
+    headline: str
+    summary: str
+    best_coverage_url: str | None
+    original_source_url: str | None
+
+
+def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> list[str]:
+    urls: list[str] = [r["link"] for r in cluster.rows if r["link"]]
+    for row in cluster.rows:
+        urls.extend(extract_urls((row["summary"] or "") + " " + (row["raw_html"] or "")))
+    urls.extend(r.url for r in results)
+    return list(dict.fromkeys(urls))
+
+
+def enrich_cluster(
+    cluster: Cluster, config: Config, client: httpx.Client
+) -> Enrichment | None:
+    try:
+        query = cluster.label.replace("-", " ")
+        if cluster.cve_ids:
+            query += " " + " ".join(cluster.cve_ids)
+        results = websearch.strip_paywalled(
+            websearch.search(query, client), config.paywalled_domains
+        )
+        candidates = [
+            u for u in _candidate_urls(cluster, results)
+            if not websearch.is_paywalled(u, config.paywalled_domains)
+        ]
+
+        max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
+        pages: list[tuple[str, str]] = []
+        for url in [r.url for r in results] + [
+            u for u in candidates if u not in {r.url for r in results}
+        ]:
+            if len(pages) >= max_fetches:
+                break
+            text = fetch_readable(url, client, config)
+            if text:
+                pages.append((url, text))
+                # pages can reveal further citation links (e.g. vendor advisories)
+                for found in extract_urls(text):
+                    if found not in candidates and not websearch.is_paywalled(
+                        found, config.paywalled_domains
+                    ):
+                        candidates.append(found)
+
+        material_parts = [
+            f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
+            for row in cluster.rows
+        ]
+        material_parts += [f"[search result] {r.title} ({r.url}): {r.snippet}" for r in results]
+        material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
+
+        template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
+        envelope = build_envelope(
+            template,
+            {
+                "label": cluster.label,
+                "cve_ids": ", ".join(cluster.cve_ids) or "none",
+                "candidate_urls": "\n".join(candidates) or "(none)",
+                "material": "\n\n".join(material_parts),
+            },
+            untrusted={"material"},
+        )
+        raw = synthesize(envelope, config, model=config.enrichment.get("model"), max_tokens=1000)
+        parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
+
+        def valid_url(value) -> str | None:
+            return value if isinstance(value, str) and value in candidates else None
+
+        headline = parsed.get("headline")
+        summary = parsed.get("summary")
+        if not isinstance(headline, str) or not isinstance(summary, str):
+            return None
+        return Enrichment(
+            headline=headline.strip(),
+            summary=summary.strip(),
+            best_coverage_url=valid_url(parsed.get("best_coverage_url")),
+            original_source_url=valid_url(parsed.get("original_source_url")),
+        )
+    except Exception as e:
+        print(f"enrich: {cluster.label} failed ({e}); falling back")
+        return None
+
+
+def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrichment]:
+    if not config.enrichment.get("enabled", True):
+        return {}
+    max_stories = int(config.enrichment.get("max_stories", 8))
+    out: dict[str, Enrichment] = {}
+    with httpx.Client(follow_redirects=True,
+                      headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
+        for cluster in sorted(clusters, key=lambda c: -c.impact)[:max_stories]:
+            result = enrich_cluster(cluster, config, client)
+            if result is not None:
+                out[cluster.label] = result
+    return out
