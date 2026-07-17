@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def seed(conn, n=2):
     keys = store.insert_raw_items(conn, [make_item(i) for i in range(1, n + 1)])
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     return keys
 
 
@@ -277,8 +277,9 @@ def test_selection_ignores_stale_items(conn, monkeypatch):
     monkeypatch.setattr(report, "synthesize", capture)
     code = report.run([], make_config(root=ROOT), conn)
     assert code == 0
-    assert "Story 2" in captured["prompt"]
-    assert "Story 1" not in captured["prompt"]
+    assert "Story 2" in captured["prompt"].user
+    assert "Story 1" not in captured["prompt"].user
+    assert "Story 2" not in captured["prompt"].system  # untrusted data stays out of system
     row = conn.execute(
         "SELECT disposition FROM items WHERE key = ?", (keys[0],)
     ).fetchone()

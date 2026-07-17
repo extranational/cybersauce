@@ -151,7 +151,7 @@ def run(
             # Stage history -> Screen(CandidateItems) before metrics or prompt
             store.prune_candidate_items(conn, cand["id"])
             ids = store.insert_raw_candidate_items(conn, cand["id"], history)
-            screen.screen_candidate_items(conn, ids)
+            screen.screen_candidate_items(conn, ids, config)
             vetted_rows = store.candidate_items_by_status(conn, cand["id"], "vetted")
             posts = [_post_dict(r) for r in vetted_rows]
             quarantined = len(

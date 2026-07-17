@@ -7,8 +7,15 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from cybersauce.models import Config, Item
+from cybersauce.segregation import (
+    SECURITY_SYSTEM_SUFFIX,
+    Envelope,
+    wrap_untrusted,
+)
 
 ITEMS_JSON_MAX_CHARS = 28_000
+
+USER_MARKER = "---USER---"
 
 
 def render(template: str, context: dict[str, str]) -> str:
@@ -18,6 +25,26 @@ def render(template: str, context: dict[str, str]) -> str:
     for key, value in context.items():
         out = out.replace("{" + key + "}", value)
     return out
+
+
+def build_envelope(
+    template: str, context: dict[str, str], untrusted: set[str]
+) -> Envelope:
+    """Split a prompt template at the ---USER--- marker into trusted system
+    instructions and a user message, wrapping every untrusted placeholder
+    value in randomized session delimiters."""
+    if USER_MARKER not in template:
+        raise ValueError(f"template is missing the {USER_MARKER} marker")
+    system_part, user_part = template.split(USER_MARKER, 1)
+    trusted_context = {k: v for k, v in context.items() if k not in untrusted}
+    user_context = {
+        k: (wrap_untrusted(v) if k in untrusted else v) for k, v in context.items()
+    }
+    system = render(system_part, trusted_context).strip()
+    return Envelope(
+        system=f"{system}\n\n{SECURITY_SYSTEM_SUFFIX}",
+        user=render(user_part, user_context).strip(),
+    )
 
 
 def format_timestamp(now: datetime, tz_name: str) -> str:

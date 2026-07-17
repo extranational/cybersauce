@@ -83,7 +83,27 @@ CREATE TABLE IF NOT EXISTS runs (
     at      TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '{}'            -- JSON blob
 );
+
+CREATE TABLE IF NOT EXISTS screen_verdicts (
+    id           INTEGER PRIMARY KEY,
+    target_table TEXT NOT NULL,                   -- items|observations|candidate_items
+    target_key   TEXT NOT NULL,                   -- items.key or row id as text
+    verdict      TEXT NOT NULL,                   -- vetted|quarantined|released
+    score        REAL NOT NULL DEFAULT 0,
+    signals      TEXT NOT NULL DEFAULT '[]',      -- JSON [{name,severity,weight,excerpt}]
+    engines      TEXT NOT NULL DEFAULT '[]',      -- JSON [{engine, error?}]
+    screened_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_screen_verdicts_target
+    ON screen_verdicts (target_table, target_key);
 """
+
+# Tables whose rows pass through the screen; guards every dynamic table name.
+SCREENED_TABLES = {
+    "items": "key",
+    "observations": "id",
+    "candidate_items": "id",
+}
 
 
 def _now_iso() -> str:
@@ -309,6 +329,103 @@ def _promote_candidate_items(conn: sqlite3.Connection, ids: list[int], status: s
             "UPDATE candidate_items SET status = ? WHERE id = ? AND status = 'raw'",
             [(status, i) for i in ids],
         )
+
+
+def _pk_column(table: str) -> str:
+    if table not in SCREENED_TABLES:
+        raise ValueError(f"not a screened table: {table!r}")
+    return SCREENED_TABLES[table]
+
+
+def _release_quarantined(conn: sqlite3.Connection, table: str, key: str | int) -> bool:
+    """quarantined -> vetted for one row. Module-private: only the screen may
+    change row status (same write barrier as the promote functions)."""
+    pk = _pk_column(table)
+    with conn:
+        cur = conn.execute(
+            f"UPDATE {table} SET status = 'vetted'"
+            f" WHERE {pk} = ? AND status = 'quarantined'",
+            (key,),
+        )
+    return bool(cur.rowcount)
+
+
+# --- screen verdicts ---------------------------------------------------------
+
+def insert_screen_verdict(
+    conn: sqlite3.Connection,
+    table: str,
+    key: str | int,
+    verdict: str,
+    score: float,
+    signals: list[dict],
+    engines: list[dict],
+) -> None:
+    _pk_column(table)  # validate table name
+    with conn:
+        conn.execute(
+            "INSERT INTO screen_verdicts"
+            " (target_table, target_key, verdict, score, signals, engines, screened_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                table,
+                str(key),
+                verdict,
+                score,
+                json.dumps(signals, ensure_ascii=False),
+                json.dumps(engines, ensure_ascii=False),
+                _now_iso(),
+            ),
+        )
+
+
+def screen_verdict_for(
+    conn: sqlite3.Connection, table: str, key: str | int
+) -> sqlite3.Row | None:
+    """Latest verdict row for one screened row."""
+    _pk_column(table)
+    return conn.execute(
+        "SELECT * FROM screen_verdicts WHERE target_table = ? AND target_key = ?"
+        " ORDER BY id DESC LIMIT 1",
+        (table, str(key)),
+    ).fetchone()
+
+
+_QUARANTINE_LABELS = {
+    "items": "SELECT key AS k, source || ': ' || title AS label FROM items"
+    " WHERE status = 'quarantined'",
+    "observations": "SELECT id AS k, handle || ' ' || url AS label FROM observations"
+    " WHERE status = 'quarantined'",
+    "candidate_items": "SELECT id AS k, title AS label FROM candidate_items"
+    " WHERE status = 'quarantined'",
+}
+
+
+def screen_verdict_by_id(conn: sqlite3.Connection, verdict_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM screen_verdicts WHERE id = ?", (verdict_id,)
+    ).fetchone()
+
+
+def quarantined_rows(conn: sqlite3.Connection) -> list[dict]:
+    """All quarantined rows across screened tables with their latest verdict."""
+    out: list[dict] = []
+    for table, sql in _QUARANTINE_LABELS.items():
+        for row in conn.execute(sql):
+            verdict = screen_verdict_for(conn, table, row["k"])
+            out.append(
+                {
+                    "target_table": table,
+                    "target_key": row["k"] if table == "items" else int(row["k"]),
+                    "verdict_id": verdict["id"] if verdict else None,
+                    "label": row["label"],
+                    "score": verdict["score"] if verdict else 0.0,
+                    "signals": json.loads(verdict["signals"]) if verdict else [],
+                    "engines": json.loads(verdict["engines"]) if verdict else [],
+                    "screened_at": verdict["screened_at"] if verdict else "",
+                }
+            )
+    return out
 
 
 # --- runs -------------------------------------------------------------------

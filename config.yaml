@@ -44,6 +44,23 @@ mdx:
   site_repo: ../site      # site checkout, relative to this repo's root
   # model: openai/gpt-4.1   # optional override for the MDX call
 
+# Ingestion security screen (raw -> vetted|quarantined). Flagged rows are
+# quarantined and reviewable via `cybersauce quarantine list/show/release`.
+# Set enabled: false as a kill switch (everything promotes, with a warning).
+screen:
+  enabled: true
+  heuristics:
+    quarantine_score: 3.0   # soft-signal score threshold (needs >=2 signal classes)
+    max_scan_chars: 262144  # runaway-input cap; oversized raw_html is truncated
+                            # to the scanned prefix so no unscanned bytes survive
+    allow_patterns: []      # regexes that suppress false-positive soft matches
+  safeprompt:
+    enabled: true           # also requires SAFEPROMPT_API_KEY in .env; degrades
+                            # gracefully to heuristics-only when absent/down
+    timeout_seconds: 5
+    weight: 2.0             # soft-signal weight of a SafePrompt "unsafe" verdict
+    user_ip: "127.0.0.1"    # batch pipeline has no end user; API requires the header
+
 # X/Twitter via Nitter is best-effort; leave disabled until instance rotation proves out.
 # When disabled, nitter-type sources are skipped even if individually enabled.
 nitter_enabled: false

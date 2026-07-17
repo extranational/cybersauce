@@ -67,3 +67,6 @@ class Config:
     # MDX publishing to the site's digest feed. Empty dict = disabled.
     # {"enabled": True, "site_repo": "../site", "model": optional override}
     mdx: dict = field(default_factory=dict)
+    # Ingestion screening. {"enabled": True, "heuristics": {...},
+    # "safeprompt": {...}} — see _DEFAULT_SCREEN in config.py.
+    screen: dict = field(default_factory=dict)

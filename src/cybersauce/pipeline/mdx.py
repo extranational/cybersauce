@@ -16,7 +16,8 @@ import yaml
 
 from cybersauce.models import Config
 from cybersauce.pipeline.synthesize import synthesize
-from cybersauce.report_context import render
+from cybersauce.report_context import build_envelope
+from cybersauce.segregation import Envelope
 
 # Must match the site category registry (src/content/digests-categories.ts).
 CATEGORIES = frozenset(
@@ -53,8 +54,13 @@ def load_template(root: Path) -> str:
     return (root / "prompts" / "mdx.md").read_text(encoding="utf-8")
 
 
-def build_prompt(template: str, report: str, date_iso: str) -> str:
-    return render(template, {"report": report, "date_iso": date_iso})
+def build_prompt(template: str, report: str, date_iso: str) -> Envelope:
+    # The report is the LLM's own prior output, but it was synthesized FROM
+    # untrusted items — transitively tainted, so it rides delimited in the
+    # user message. validate() remains the deterministic output gate.
+    return build_envelope(
+        template, {"report": report, "date_iso": date_iso}, untrusted={"report"}
+    )
 
 
 def generate(report: str, config: Config, date_iso: str) -> str:

@@ -75,7 +75,7 @@ def run(
 
     # Ingest raw -> screen (Screen(Sources)/Screen(Inbox); never chains report)
     ids = store.insert_raw_observations(conn, observations)
-    screen.screen_observations(conn, ids)
+    screen.screen_observations(conn, ids, config)
 
     touched = store.merge_vetted_observations(conn, known_source_urls(sources))
     thresholds = {

@@ -42,6 +42,21 @@ _DEFAULT_CURATION = {
     "title_similarity": 0.6,
 }
 
+_DEFAULT_SCREEN = {
+    "enabled": True,
+    "heuristics": {
+        "quarantine_score": 3.0,
+        "max_scan_chars": 262_144,
+        "allow_patterns": [],
+    },
+    "safeprompt": {
+        "enabled": True,
+        "timeout_seconds": 5,
+        "weight": 2.0,
+        "user_ip": "127.0.0.1",
+    },
+}
+
 
 def load_config(root: Path) -> Config:
     path = root / "config.yaml"
@@ -63,6 +78,13 @@ def load_config(root: Path) -> Config:
 
     curation = {**_DEFAULT_CURATION, **(data.get("curation") or {})}
 
+    screen_cfg = {**_DEFAULT_SCREEN}
+    for name, block in (data.get("screen") or {}).items():
+        if isinstance(block, dict) and isinstance(screen_cfg.get(name), dict):
+            screen_cfg[name] = {**screen_cfg[name], **block}
+        else:
+            screen_cfg[name] = block
+
     return Config(
         root=root,
         slack_channel=data["slack_channel"],
@@ -77,6 +99,7 @@ def load_config(root: Path) -> Config:
         discovery=discovery,
         curation=curation,
         mdx=dict(data.get("mdx") or {}),
+        screen=screen_cfg,
     )
 
 

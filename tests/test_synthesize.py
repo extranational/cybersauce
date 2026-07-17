@@ -10,6 +10,7 @@ from cybersauce.report_context import (
     load_template,
     render,
 )
+from cybersauce.segregation import Envelope
 
 from conftest import make_config, make_item
 
@@ -77,9 +78,10 @@ def test_synthesize_passes_max_tokens(monkeypatch):
 
     monkeypatch.setattr(synth_mod, "OpenAI", FakeClient)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    assert synth_mod.synthesize("p", make_config()) == "ok"
+    env = Envelope(system="s", user="u")
+    assert synth_mod.synthesize(env, make_config()) == "ok"
     assert captured["max_tokens"] == 3000  # default unchanged
-    synth_mod.synthesize("p", make_config(), max_tokens=4000)
+    synth_mod.synthesize(env, make_config(), max_tokens=4000)
     assert captured["max_tokens"] == 4000
 
 

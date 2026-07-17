@@ -7,6 +7,7 @@
   curate     daily: evaluate pending candidates -> verdicts (awaiting human)
   inbox      add a raw text drop for the next discover run
   candidates list / approve / reject (the human confirm gate)
+  quarantine list / show / release (rows the security screen refused)
 
 Exit codes (for Hermes):
   0  success, or quiet period (nothing new / NO_RELEVANT_ITEMS)
@@ -87,6 +88,14 @@ def main() -> int:
     reject_p = cand_sub.add_parser("reject", help="reject a candidate")
     reject_p.add_argument("id", type=int, help="candidate id (the #N from 'candidates list')")
 
+    quar_p = sub.add_parser("quarantine", help="review rows the security screen refused")
+    quar_sub = quar_p.add_subparsers(dest="quarantine_command", required=True)
+    quar_sub.add_parser("list", help="show quarantined rows and why")
+    qshow_p = quar_sub.add_parser("show", help="full signal detail for one entry")
+    qshow_p.add_argument("id", type=int, help="entry id (the Q<N> from 'quarantine list')")
+    qrel_p = quar_sub.add_parser("release", help="operator override: quarantined -> vetted")
+    qrel_p.add_argument("id", type=int, help="entry id (the Q<N> from 'quarantine list')")
+
     args = parser.parse_args()
     load_dotenv(args.root / ".env")
 
@@ -113,6 +122,8 @@ def main() -> int:
             return curate_worker.run(sources, config, conn, dry_run=args.dry_run)
         if args.command == "candidates":
             return cmd_candidates(conn, args)
+        if args.command == "quarantine":
+            return cmd_quarantine(conn, args)
         return cmd_run(sources, config, conn, dry_run=args.dry_run)
     finally:
         conn.close()
@@ -218,6 +229,91 @@ def cmd_candidates_show(conn, candidate_id: int) -> int:
     if cand["status"] == "approved":
         print(f"\nconfirm with: cybersauce candidates approve {cand['id']}")
     return EXIT_OK
+
+
+def cmd_quarantine(conn, args) -> int:
+    from cybersauce import screen
+
+    if args.quarantine_command == "list":
+        entries = screen.quarantine_listing(conn)
+        if not entries:
+            print("nothing in quarantine")
+            return EXIT_OK
+        for e in entries:
+            names = ", ".join(s["name"] for s in e["signals"]) or "(no signals)"
+            print(
+                f"Q{e['verdict_id']:<4} [{e['target_table']}] {e['label']}"
+                f" — score {e['score']:.1f}; {names}"
+            )
+        print(
+            "\ndetails: cybersauce quarantine show <id>"
+            "  |  restore: cybersauce quarantine release <id>"
+        )
+        return EXIT_OK
+
+    verdict = store.screen_verdict_by_id(conn, args.id)
+    if verdict is None:
+        print(f"error: no quarantine entry with id {args.id}", file=sys.stderr)
+        return EXIT_CONFIG
+    table, key = verdict["target_table"], verdict["target_key"]
+
+    if args.quarantine_command == "show":
+        import json
+
+        print(f"Q{verdict['id']} [{table}] key={key}")
+        print(f"  verdict:     {verdict['verdict']} (score {verdict['score']:.1f})")
+        print(f"  screened at: {verdict['screened_at']}")
+        for s in json.loads(verdict["signals"]):
+            print(f"  signal: {s['name']} ({s['severity']}, weight {s['weight']})")
+            print(f"          matched: {s['excerpt']!r}")
+        for m in json.loads(verdict["engines"]):
+            suffix = f" — ERROR: {m['error']}" if "error" in m else ""
+            print(f"  engine: {m['engine']}{suffix}")
+        _print_quarantined_content(conn, table, key)
+        print(f"\nrestore with: cybersauce quarantine release {verdict['id']}")
+        return EXIT_OK
+
+    # release
+    if not screen.release(conn, table, key):
+        print(
+            f"error: [{table}] {key} is not quarantined (already released?)",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    print(f"released [{table}] {key} — it is vetted again")
+    import json
+
+    soft = [s for s in json.loads(verdict["signals"]) if s["severity"] == "soft"]
+    if soft:
+        print(
+            "if this was a false positive, consider adding an allow pattern to"
+            " config.yaml screen.heuristics.allow_patterns, e.g.:"
+        )
+        print(f"  - {soft[0]['excerpt']!r}")
+    return EXIT_OK
+
+
+def _print_quarantined_content(conn, table: str, key: str) -> None:
+    if table == "items":
+        row = conn.execute(
+            "SELECT source, title, summary FROM items WHERE key = ?", (key,)
+        ).fetchone()
+        if row:
+            print(f"\n  source:  {row['source']}\n  title:   {row['title']}")
+            print(f"  summary: {row['summary'][:400]}")
+    elif table == "observations":
+        row = conn.execute(
+            "SELECT handle, url, evidence FROM observations WHERE id = ?", (key,)
+        ).fetchone()
+        if row:
+            print(f"\n  handle:   {row['handle']}\n  url:      {row['url']}")
+            print(f"  evidence: {row['evidence'][:400]}")
+    elif table == "candidate_items":
+        row = conn.execute(
+            "SELECT title, summary FROM candidate_items WHERE id = ?", (key,)
+        ).fetchone()
+        if row:
+            print(f"\n  title:   {row['title']}\n  summary: {row['summary'][:400]}")
 
 
 def cmd_run(sources: list[Source], config: Config, conn, dry_run: bool) -> int:

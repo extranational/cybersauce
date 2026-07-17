@@ -23,6 +23,7 @@ class FetchSummary:
     counts: dict[str, int] = field(default_factory=dict)
     new_keys: list[str] = field(default_factory=list)
     vetted_keys: list[str] = field(default_factory=list)
+    quarantined_keys: list[str] = field(default_factory=list)
 
 
 async def _fetch(sources: list[Source], config: Config) -> tuple[list[Item], list[str]]:
@@ -37,7 +38,10 @@ def run(sources: list[Source], config: Config, conn: sqlite3.Connection) -> Fetc
         summary.counts[item.source] = summary.counts.get(item.source, 0) + 1
 
     summary.new_keys = store.insert_raw_items(conn, summary.items)
-    summary.vetted_keys = screen.screen_items(conn, summary.new_keys)
+    summary.vetted_keys = screen.screen_items(conn, summary.new_keys, config)
+    summary.quarantined_keys = [
+        k for k in summary.new_keys if k not in set(summary.vetted_keys)
+    ]
     store.prune_items(conn, config.items_retention_days)
     store.record_run(
         conn,
@@ -45,6 +49,7 @@ def run(sources: list[Source], config: Config, conn: sqlite3.Connection) -> Fetc
         {
             "fetched": len(summary.items),
             "new": len(summary.new_keys),
+            "quarantined": len(summary.quarantined_keys),
             "counts": summary.counts,
             "errors": summary.errors,
         },
@@ -68,6 +73,11 @@ def health_table(sources: list[Source], config: Config, summary: FetchSummary) -
         lines.append(f"  ! {error}")
     lines.append(
         f"\n{len(summary.items)} items from {len(summary.counts)} sources,"
-        f" {len(summary.errors)} errors ({len(summary.new_keys)} new)"
+        f" {len(summary.errors)} errors ({len(summary.new_keys)} new,"
+        f" {len(summary.quarantined_keys)} quarantined)"
     )
+    if summary.quarantined_keys:
+        for key in summary.quarantined_keys:
+            lines.append(f"  Q {key}")
+        lines.append("  review with: cybersauce quarantine list")
     return "\n".join(lines)

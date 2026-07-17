@@ -17,7 +17,7 @@ from cybersauce.config import ConfigError, require_env
 from cybersauce.models import Config, Source
 from cybersauce.pipeline import mdx, publish, slack
 from cybersauce.pipeline.synthesize import NO_RELEVANT_ITEMS, clean_report, synthesize
-from cybersauce.report_context import build_context, load_template, render
+from cybersauce.report_context import build_context, build_envelope, load_template
 
 EXIT_OK = 0
 EXIT_CONFIG = 1
@@ -59,7 +59,9 @@ def run(
         config=config,
         now=now,
     )
-    prompt = render(load_template(config.root), context)
+    prompt = build_envelope(
+        load_template(config.root), context, untrusted={"items_json", "errors"}
+    )
 
     try:
         report = clean_report(synthesize(prompt, config))

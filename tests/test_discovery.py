@@ -16,7 +16,7 @@ from conftest import make_client, make_config, make_item
 
 def seed_items(conn, items):
     keys = store.insert_raw_items(conn, items)
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     return keys
 
 

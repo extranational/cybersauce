@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from cybersauce import screen, store
 from cybersauce.pipeline.dedupe import item_key
 
-from conftest import make_item
+from conftest import make_config, make_item
 
 
 # --- item_key (formerly the seen-cache tests) --------------------------------
@@ -41,14 +41,14 @@ def test_raw_items_invisible_to_report_until_screened(conn):
     keys = store.insert_raw_items(conn, [make_item(1)])
     batch, _, _ = store.select_report_batch(conn, 48)
     assert batch == []
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     batch, batch_keys, _ = store.select_report_batch(conn, 48)
     assert len(batch) == 1 and batch_keys == keys
 
 
 def test_mark_reported_removes_from_batch(conn):
     keys = store.insert_raw_items(conn, [make_item(1)])
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     store.mark_reported(conn, keys)
     batch, _, _ = store.select_report_batch(conn, 48)
     assert batch == []
@@ -56,7 +56,7 @@ def test_mark_reported_removes_from_batch(conn):
 
 def test_freshness_window_expires_old_pending(conn):
     keys = store.insert_raw_items(conn, [make_item(1), make_item(2)])
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     # Age item 1 past the window
     old = (datetime.now(timezone.utc) - timedelta(hours=100)).isoformat()
     with conn:
@@ -72,7 +72,7 @@ def test_freshness_window_expires_old_pending(conn):
 
 def test_dry_run_does_not_expire(conn):
     keys = store.insert_raw_items(conn, [make_item(1)])
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     old = (datetime.now(timezone.utc) - timedelta(hours=100)).isoformat()
     with conn:
         conn.execute("UPDATE items SET first_seen = ?", (old,))

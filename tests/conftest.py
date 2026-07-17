@@ -58,6 +58,12 @@ def make_client(handler) -> httpx.AsyncClient:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_safeprompt_key(monkeypatch):
+    """Tests are network-free: never let a real key enable the hosted engine."""
+    monkeypatch.delenv("SAFEPROMPT_API_KEY", raising=False)
+
+
 @pytest.fixture
 def conn(tmp_path):
     connection = store.connect(tmp_path)

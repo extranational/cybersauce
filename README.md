@@ -19,7 +19,17 @@ Ingest / screen / consume, with a hard trust boundary in the middle:
                     └────── state/cybersauce.db (SQLite, WAL) ──────┘
 ```
 
-All untrusted input — fetched items, discovery observations, inbox drops, candidate history — lands with `status='raw'` and passes through the security screen (`src/cybersauce/screen/`) before any consumer sees it. The screen is currently a promote-everything stub, but it is the *only* code path that can move rows to `vetted`; replacing the stub touches nothing else. Design doc: `docs/plans/2026-07-13-architecture-redesign.md`.
+All untrusted input — fetched items, discovery observations, inbox drops, candidate history — lands with `status='raw'` and passes through the security screen (`src/cybersauce/screen/`) before any consumer sees it. The screen is the *only* code path that can move rows to `vetted` or `quarantined` (enforced by a write-barrier test). Design docs: `docs/plans/2026-07-13-architecture-redesign.md`, `docs/content-borne-attack-screening-2026-07-13.md`, `docs/content-segregation-implementation-guide.md`.
+
+### Security layer
+
+Defense-in-depth against indirect prompt injection (OWASP LLM01) in fetched content:
+
+- **Content segregation** (`src/cybersauce/segregation.py`): every LLM call is role-separated — trusted instructions in the `system` message, untrusted content sandwiched between randomized per-session delimiters in the `user` message. The delimiter string, forged marker syntax, and invisible/zero-width characters are stripped from untrusted content first. `synthesize()` rejects plain-string prompts outright, so no call site can bypass this.
+- **Heuristic screening** (`src/cybersauce/screen/heuristics.py`): hard signals (chat-template control tokens, forged delimiters, invisible-char payloads, non-http observation URLs) quarantine immediately; soft signals (injection phrases, role hijacks, encoding blobs, tag smuggling) are scored and only quarantine when ≥2 distinct signal classes cross the threshold — legitimate security journalism quotes attacks all the time, so one class alone never quarantines. Titles weigh half. Oversized `raw_html` is truncated to the scanned prefix — no unscanned bytes ever flow downstream. Tune via `screen.heuristics` in `config.yaml` (incl. `allow_patterns` for false-positive suppression).
+- **SafePrompt** (`src/cybersauce/screen/safeprompt.py`): optional hosted second opinion (pattern + semantic analysis). Requires `SAFEPROMPT_API_KEY`; degrades gracefully (heuristics-only) when absent or unreachable — the cron pipeline never breaks on it. An "unsafe" verdict is a soft signal, not a death sentence.
+- **Quarantine**: flagged rows get `status='quarantined'`, invisible to reports/curation, with the full signal trail recorded in `screen_verdicts`. Review and restore via `cybersauce quarantine list/show/release`. Kill switch: `screen.enabled: false` in `config.yaml`.
+- **Output validation** (pre-existing): `mdx.validate` rejects unescaped MDX, fabricated URLs, and malformed frontmatter before anything is published.
 
 ## Setup
 
@@ -34,6 +44,7 @@ cp .env.example .env    # then fill in the two secrets
 |---|---|
 | `OPENROUTER_API_KEY` | OpenRouter key; models are set in `config.yaml` (`model:`, optional `curation.model:`) |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-…`) with the `chat:write` scope, invited to the target channel |
+| `SAFEPROMPT_API_KEY` | *(optional)* [SafePrompt](https://safeprompt.dev) key for hosted injection screening; absent = heuristics-only |
 
 ## Usage
 
@@ -50,6 +61,9 @@ uv run cybersauce candidates list         # the human confirm gate
 uv run cybersauce candidates show <id>    # metrics, evidence trail, sample posts
 uv run cybersauce candidates approve <id> # <id> = the #N from 'candidates list'
 uv run cybersauce candidates reject <id>
+uv run cybersauce quarantine list         # rows the security screen refused, and why
+uv run cybersauce quarantine show <id>    # full signal detail (<id> = the QN from 'list')
+uv run cybersauce quarantine release <id> # operator override: restore to vetted
 ```
 
 Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure, `4` MDX publish failure. On LLM/Slack failure nothing is marked reported, so the next hourly run retries the same items. On MDX failure (exit `4`) the Slack post already succeeded, so items ARE marked reported and are not retried — that digest just never reaches the website (backfill manually via `scripts/export_slack_history.py`). Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.

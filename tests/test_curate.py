@@ -31,7 +31,7 @@ def seed_corpus(conn):
         ),
     ]
     keys = store.insert_raw_items(conn, items)
-    screen.screen_items(conn, keys)
+    screen.screen_items(conn, keys, make_config())
     return store.select_vetted_since(conn, "")
 
 
