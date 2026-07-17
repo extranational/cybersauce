@@ -4,7 +4,7 @@ from pathlib import Path
 from cybersauce.pipeline import synthesize as synth_mod
 from cybersauce.pipeline.synthesize import clean_report
 from cybersauce.report_context import (
-    build_context,
+    build_assembly_context,
     format_timestamp,
     items_to_json,
     load_template,
@@ -19,20 +19,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_template_renders_all_placeholders():
     template = load_template(ROOT)
-    context = build_context(
-        items=[make_item(1)],
-        errors=["Feed X: timeout"],
-        expired_count=4,
-        source_count=81,
-        config=make_config(root=ROOT),
-        now=datetime(2026, 7, 9, 20, 5, tzinfo=timezone.utc),
+    context = build_assembly_context(
+        story_blocks=["[kind: breach]\n🔥 9 | *Story 1*\nsummary text"],
+        roundup_lines=["• *minor-story* (5) — <https://example.com/2|Feed 2>"],
+        cve_roundup="`CVE-2026-0001` — CVSS —",
+        digest_kind="roundup",
+        timestamp=format_timestamp(
+            datetime(2026, 7, 9, 20, 5, tzinfo=timezone.utc), "America/Los_Angeles"
+        ),
+        source_count="81",
     )
     rendered = render(template, context)
     for key in context:
         assert "{" + key + "}" not in rendered, f"unrendered placeholder {key}"
     assert "July 9, 2026 — 1:05 PM PDT" in rendered
     assert "Monitoring 81 sources" in rendered
-    assert "(4 stale items aged out of the backlog)" in rendered
     # The candidates machinery is gone from the report prompt entirely
     assert "PROPOSED NEW SOURCES" not in rendered
     assert "verdict" not in rendered.lower()

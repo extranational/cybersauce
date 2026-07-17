@@ -94,5 +94,25 @@ def build_context(
     }
 
 
+def build_assembly_context(
+    story_blocks: list[str],
+    roundup_lines: list[str],
+    cve_roundup: str,
+    digest_kind: str,
+    timestamp: str,
+    source_count: str,
+) -> dict[str, str]:
+    return {
+        "digest_kind": digest_kind,
+        "timestamp": timestamp,
+        "source_count": source_count,
+        "story_count": str(len(story_blocks)),
+        "story_blocks": "\n\n".join(story_blocks) or "(none)",
+        "cve_roundup": cve_roundup or "(none)",
+        "oneliner_count": str(len(roundup_lines)),
+        "roundup_lines": "\n".join(roundup_lines) or "(none)",
+    }
+
+
 def load_template(root: Path) -> str:
     return (root / "prompts" / "report.md").read_text(encoding="utf-8")

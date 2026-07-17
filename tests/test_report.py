@@ -1,14 +1,43 @@
-"""Report worker semantics: selection window, sentinel, failure -> retry."""
+"""Report worker semantics: selection window, sentinel, failure -> retry,
+and the v0.3 triage -> gate -> enrich -> assemble pipeline."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from cybersauce import screen, store
+from cybersauce.models import Config, Item
+from cybersauce.pipeline import cve as cve_mod
+from cybersauce.pipeline import enrich as enrich_mod
+from cybersauce.pipeline import policy as policy_mod
 from cybersauce.pipeline import synthesize
+from cybersauce.pipeline import triage as triage_mod
+from cybersauce.pipeline.triage import TriageResult
 from cybersauce.workers import report
 
 from conftest import make_config, make_item
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# A minimal assembled report that survives placeholder stripping (the header
+# line is a section header; its body is real content).
+REPORT = "🔐 *CyberSauce Intel*\nthe report"
+
+
+@pytest.fixture(autouse=True)
+def _default_pipeline(monkeypatch):
+    """v0.3 pipeline defaults for the legacy flow tests: every item triages as
+    a gate-clearing breaking story, enrichment falls back, and the daily
+    roundup is never due. Individual tests override as needed."""
+    monkeypatch.setattr(
+        triage_mod, "run_triage",
+        lambda rows, index, config: {
+            r["key"]: TriageResult(impact=9, cluster="story-" + r["key"], kind="breach")
+            for r in rows
+        },
+    )
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config: {})
+    monkeypatch.setattr(policy_mod, "should_post_roundup", lambda c, n, cfg: False)
 
 
 def seed(conn, n=2):
@@ -30,7 +59,7 @@ def test_quiet_period_exits_zero(conn, capsys):
 
 def test_successful_post_marks_reported(conn, monkeypatch):
     keys = seed(conn)
-    patch_llm(monkeypatch, "🔐 *CyberSauce Intel*\nthe report")
+    patch_llm(monkeypatch, REPORT)
     posted = {}
 
     def fake_post(text, channel, token):
@@ -49,7 +78,7 @@ def test_successful_post_marks_reported(conn, monkeypatch):
 
 def test_slack_failure_leaves_items_pending_for_retry(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
 
     def boom(text, channel, token):
         raise RuntimeError("Slack post failed: channel_not_found")
@@ -59,7 +88,7 @@ def test_slack_failure_leaves_items_pending_for_retry(conn, monkeypatch):
     code = report.run([], make_config(root=ROOT), conn)
     assert code == report.EXIT_SLACK
     rows = conn.execute("SELECT disposition FROM items").fetchall()
-    assert all(r["disposition"] == "pending" for r in rows)  # retried next hour
+    assert all(r["disposition"] == "pending" for r in rows)  # retried next run
 
 
 def test_llm_failure_exit_2(conn, monkeypatch):
@@ -90,7 +119,7 @@ def test_sentinel_marks_reported_posts_nothing(conn, monkeypatch):
 
 def test_dry_run_persists_nothing(conn, monkeypatch, capsys):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     code = report.run([], make_config(root=ROOT), conn, dry_run=True)
     assert code == 0
     assert "dry run" in capsys.readouterr().out
@@ -124,7 +153,7 @@ def patch_slack_ok(monkeypatch):
 
 def test_mdx_disabled_never_generates(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
 
     def boom(*a, **k):
@@ -136,7 +165,7 @@ def test_mdx_disabled_never_generates(conn, monkeypatch):
 
 def test_mdx_enabled_publishes_and_records(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
         report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
@@ -159,7 +188,7 @@ def test_mdx_enabled_publishes_and_records(conn, monkeypatch):
 
 def test_mdx_failure_still_marks_reported_exit_4(conn, monkeypatch, capsys):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
 
     def boom(text, config, date_iso):
@@ -176,7 +205,7 @@ def test_mdx_failure_still_marks_reported_exit_4(conn, monkeypatch, capsys):
 
 def test_mdx_validation_failure_exit_4(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
         report.mdx, "generate", lambda text, config, date_iso: "not mdx at all"
@@ -188,7 +217,7 @@ def test_mdx_validation_failure_exit_4(conn, monkeypatch):
 
 def test_mdx_publish_error_exit_4(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
         report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
@@ -217,7 +246,7 @@ def test_mdx_skipped_on_sentinel(conn, monkeypatch):
 
 def test_mdx_skipped_on_slack_failure(conn, monkeypatch):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
     monkeypatch.setattr(
         report.slack, "post", lambda *a: (_ for _ in ()).throw(RuntimeError("down"))
@@ -233,7 +262,7 @@ def test_mdx_skipped_on_slack_failure(conn, monkeypatch):
 
 def test_dry_run_prints_mdx_without_publishing(conn, monkeypatch, capsys):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     monkeypatch.setattr(
         report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
     )
@@ -254,7 +283,7 @@ def test_dry_run_prints_mdx_without_publishing(conn, monkeypatch, capsys):
 
 def test_dry_run_mdx_validation_failure_exit_4(conn, monkeypatch, capsys):
     seed(conn)
-    patch_llm(monkeypatch, "the report")
+    patch_llm(monkeypatch, REPORT)
     monkeypatch.setattr(
         report.mdx, "generate", lambda text, config, date_iso: "garbage"
     )
@@ -284,3 +313,123 @@ def test_selection_ignores_stale_items(conn, monkeypatch):
         "SELECT disposition FROM items WHERE key = ?", (keys[0],)
     ).fetchone()
     assert row["disposition"] == "expired"
+
+
+# --- v0.3 pipeline integration -----------------------------------------------
+
+
+@pytest.fixture
+def pipeline_env(tmp_path, monkeypatch):
+    """conn + config + posted-text capture, with prompts copied into root,
+    MDX disabled, enrichment stubbed to the fallback path."""
+    repo_prompts = Path(__file__).resolve().parents[1] / "prompts"
+    (tmp_path / "prompts").mkdir()
+    for name in ("report.md", "triage.md", "enrich.md"):
+        (tmp_path / "prompts" / name).write_text(
+            (repo_prompts / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    config = Config(
+        root=tmp_path, slack_channel="C1", model="m", base_url="u",
+        lookback_hours=6, timezone="UTC", nitter_enabled=False, nitter_instances=[],
+        triage={"enabled": True, "batch_size": 50},
+        publishing={"publish_threshold": 7, "discard_threshold": 4, "roundup_hour": 16},
+        enrichment={"enabled": False},  # fallback rendering path
+        mdx={},
+        screen={"enabled": False},
+    )
+    conn = store.connect(tmp_path)
+    posted: list[str] = []
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setattr(report.slack, "post",
+                        lambda text, channel, token: posted.append(text) or 1)
+    # Assembly LLM: echo the story blocks/one-liners back under one section,
+    # so posted text assertions see exactly what the worker rendered.
+    def fake_assemble(prompt, config_, model=None, max_tokens=3000):
+        return "🔐 *CyberSauce Intel — now*\n🚨 *ACTIVE EXPLOITATION*\n" + prompt.user
+    monkeypatch.setattr(report, "synthesize", fake_assemble)
+    yield conn, config, posted
+    conn.close()
+
+
+def _add_vetted(conn, n, title, link):
+    [key] = store.insert_raw_items(conn, [Item(
+        source=f"Feed{n}", title=title, link=link, summary="s", raw_html="",
+        published=None)])
+    with conn:
+        conn.execute("UPDATE items SET status='vetted' WHERE key=?", (key,))
+    return key
+
+
+def _stub_triage(monkeypatch, verdicts: dict[str, TriageResult]):
+    monkeypatch.setattr(
+        triage_mod, "run_triage",
+        lambda rows, index, config: {r["key"]: verdicts[r["key"]] for r in rows},
+    )
+
+
+def test_breaking_run_publishes_only_gate_clearers(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    k_hot = _add_vetted(conn, 1, "Ivanti exploited", "https://x.test/hot")
+    k_mid = _add_vetted(conn, 2, "Minor advisory", "https://x.test/mid")
+    _stub_triage(monkeypatch, {
+        k_hot: TriageResult(impact=9, cluster="ivanti", kind="exploit-activity"),
+        k_mid: TriageResult(impact=5, cluster="minor", kind="advisory"),
+    })
+    assert report.run([], config, conn) == 0
+    assert "Ivanti exploited" in posted[0]
+    assert "Minor advisory" not in posted[0]
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k_hot] == "reported" and dispo[k_mid] == "pending"
+
+
+def test_low_impact_discarded_never_posts(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    k = _add_vetted(conn, 1, "Obscure CMS XSS", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(impact=2, cluster="obscure", kind="cve")})
+    assert report.run([], config, conn) == 0
+    assert posted == []
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "low_impact"
+
+
+def test_duplicate_suppressed(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    k = _add_vetted(conn, 1, "Old story again", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="old-story", kind="breach", duplicate_of="fp-old")})
+    assert report.run([], config, conn) == 0
+    assert posted == []
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "duplicate"
+
+
+def test_roundup_posts_midtier_and_cve_section(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(policy_mod, "should_post_roundup", lambda c, n, cfg: True)
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k_mid = _add_vetted(conn, 1, "Notable research", "https://x.test/mid")
+    k_cve = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
+                        "https://nvd.nist.gov/vuln/detail/CVE-2026-1111")
+    _stub_triage(monkeypatch, {
+        k_mid: TriageResult(impact=5, cluster="research-story", kind="research"),
+        k_cve: TriageResult(impact=5, cluster="kev-cve", kind="cve",
+                             cve_ids=["CVE-2026-1111"]),
+    })
+    assert report.run([], config, conn) == 0
+    assert "research-story" in posted[0]          # mid-tier one-liner present
+    assert "CVE-2026-1111" in posted[0]           # CVE roundup line present
+    assert store.kv_get(conn, "last_roundup_date") is not None
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k_mid] == "reported" and dispo[k_cve] == "reported"
+
+
+def test_all_placeholder_report_becomes_quiet(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    k = _add_vetted(conn, 1, "Real story", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(impact=9, cluster="real", kind="breach")})
+    monkeypatch.setattr(
+        report, "synthesize",
+        lambda *a, **k2: "🔐 *CyberSauce Intel — now*\n📰 *UNDER-REPORTED*\nNothing to report.",
+    )
+    assert report.run([], config, conn) == 0
+    assert posted == []
