@@ -1,0 +1,95 @@
+"""Triage: title sanitization, LLM response parsing, malformed-output defaults."""
+import json
+
+import pytest
+
+from cybersauce.pipeline import triage
+
+
+def test_sanitize_title_url_becomes_summary_sentence():
+    t = triage.sanitize_title(
+        "https://nvd.nist.gov/vuln/detail/CVE-2026-1234",
+        "Buffer overflow in FooCorp Widget allows RCE. More text.",
+        "https://nvd.nist.gov/vuln/detail/CVE-2026-1234",
+    )
+    assert t == "Buffer overflow in FooCorp Widget allows RCE."
+
+
+def test_sanitize_title_empty_falls_back_to_slug():
+    t = triage.sanitize_title("", "", "https://example.com/posts/big-breach-report")
+    assert t == "big-breach-report"
+
+
+def test_sanitize_title_normal_passthrough():
+    assert triage.sanitize_title("Normal headline", "s", "https://x.test/a") == "Normal headline"
+
+
+class FakeRow(dict):
+    def __getitem__(self, k):
+        return dict.__getitem__(self, k)
+
+
+def _rows():
+    return [
+        FakeRow(key="k1", title="Ivanti EPMM exploited", summary="CVE-2026-4427 in the wild",
+                source="BleepingComputer", link="https://b.test/1"),
+        FakeRow(key="k2", title="Drone show in Shenzhen", summary="not security",
+                source="BadFeed", link="https://b.test/2"),
+    ]
+
+
+def test_run_triage_parses_and_validates(monkeypatch):
+    response = json.dumps({
+        "i0": {"impact": 9, "cve_ids": ["CVE-2026-4427", "bogus"], "cluster": "ivanti-epmm",
+                "kind": "exploit-activity", "low_coverage": False},
+        "i1": {"impact": 0, "cve_ids": [], "cluster": "drone-show", "kind": "noise"},
+    })
+    monkeypatch.setattr(triage, "synthesize", lambda *a, **k: response)
+    results = triage.run_triage(_rows(), [], _config())
+    assert results["k1"].impact == 9
+    assert results["k1"].cve_ids == ["CVE-2026-4427"]  # 'bogus' rejected by CVE_RE
+    assert results["k1"].kind == "exploit-activity"
+    assert results["k2"].kind == "noise"
+
+
+def test_run_triage_malformed_gets_defaults(monkeypatch):
+    monkeypatch.setattr(triage, "synthesize", lambda *a, **k: '{"i0": {"impact": "high"}}')
+    results = triage.run_triage(_rows(), [], _config())
+    assert results["k1"].impact == 5
+    assert results["k1"].kind == "research"
+    assert results["k2"].impact == 5          # entirely missing entry -> defaults
+    assert results["k2"].cluster == "Drone show in Shenzhen"
+
+
+def test_run_triage_clamps_and_whitelists(monkeypatch):
+    response = json.dumps({
+        "i0": {"impact": 15, "cve_ids": [], "cluster": "x", "kind": "not-a-kind"},
+        "i1": {"impact": -3, "cve_ids": [], "cluster": "y", "kind": "cve"},
+    })
+    monkeypatch.setattr(triage, "synthesize", lambda *a, **k: response)
+    results = triage.run_triage(_rows(), [], _config())
+    assert results["k1"].impact == 10 and results["k1"].kind == "research"
+    assert results["k2"].impact == 0
+
+
+def test_run_triage_duplicate_fields(monkeypatch):
+    response = json.dumps({
+        "i0": {"impact": 8, "cve_ids": [], "cluster": "ivanti-epmm", "kind": "exploit-activity",
+                "duplicate_of": "fp-ivanti", "material_update": True,
+                "update_reason": "exploitation began"},
+        "i1": {"impact": 0, "cve_ids": [], "cluster": "d", "kind": "noise"},
+    })
+    monkeypatch.setattr(triage, "synthesize", lambda *a, **k: response)
+    results = triage.run_triage(_rows(), [], _config())
+    assert results["k1"].duplicate_of == "fp-ivanti"
+    assert results["k1"].material_update is True
+
+
+def _config():
+    from pathlib import Path
+    from cybersauce.models import Config
+    return Config(
+        root=Path("."), slack_channel="C", model="m", base_url="http://llm.test",
+        lookback_hours=6, timezone="UTC", nitter_enabled=False, nitter_instances=[],
+        triage={"enabled": True, "batch_size": 50},
+    )
