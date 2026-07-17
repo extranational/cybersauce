@@ -195,7 +195,7 @@ def test_v03_overrides(tmp_path):
 
 
 def test_repo_sources_yaml_loads(tmp_path):
-    """The shipped sources.yaml must parse: 47 RSS + tenable + 15 mastodon + 2 reddit + 16 nitter."""
+    """The shipped sources.yaml must parse: 47 RSS + tenable + 15 mastodon + 2 reddit + 16 nitter + KEV."""
     import shutil
     from pathlib import Path
 
@@ -208,6 +208,6 @@ def test_repo_sources_yaml_loads(tmp_path):
     by_type: dict[str, int] = {}
     for s in sources:
         by_type[s.type] = by_type.get(s.type, 0) + 1
-    assert by_type == {"rss": 47, "tenable_connect": 1, "mastodon": 15, "reddit": 2, "nitter": 16}
+    assert by_type == {"rss": 47, "tenable_connect": 1, "mastodon": 15, "reddit": 2, "nitter": 16, "kev": 1}
     assert all(not s.enabled for s in sources if s.type == "nitter")
     load_config(root)

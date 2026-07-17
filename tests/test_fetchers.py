@@ -25,7 +25,7 @@ def serve_fixture(name: str, requests: list | None = None):
 
 
 def test_registry_has_all_types():
-    assert set(FETCHERS) == {"rss", "mastodon", "reddit", "nitter", "tenable_connect"}
+    assert set(FETCHERS) == {"rss", "mastodon", "reddit", "nitter", "tenable_connect", "kev"}
 
 
 async def test_rss_parses_real_feed():
