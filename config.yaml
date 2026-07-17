@@ -61,6 +61,45 @@ screen:
     weight: 2.0             # soft-signal weight of a SafePrompt "unsafe" verdict
     user_ip: "127.0.0.1"    # batch pipeline has no end user; API requires the header
 
+# Triage: one cheap LLM pass scoring/clustering pending items before any
+# expensive enrichment (v0.3).
+triage:
+  enabled: true
+  # model: openai/gpt-4.1-nano    # optional override; default = main model
+  batch_size: 50
+  noise_warn_rate: 0.3            # per-source noise-rate warning threshold
+  noise_warn_min_items: 10        # over trailing 7 days
+
+# Publication policy: breaking posts (impact >= publish_threshold) any run;
+# one daily roundup at/after roundup_hour local time.
+publishing:
+  publish_threshold: 7            # breaking-post bar (triage impact 0-10)
+  discard_threshold: 4            # below this -> disposition 'low_impact'
+  roundup_hour: 16                # local-time hour for the daily roundup post
+
+# Per-story enrichment: Brave search (BRAVE_SEARCH_API_KEY in .env; optional,
+# degrades to in-corpus links) + page fetches + one LLM summary call.
+enrichment:
+  enabled: true
+  max_stories: 8
+  max_fetches_per_story: 5
+  # model: openai/gpt-4.1         # optional override
+  nvd_enabled: true
+  nvd_max_per_run: 10
+
+# Published-story memory window for duplicate suppression
+stories_retention_days: 7
+
+# Domains never linked or fetched during enrichment (hard paywalls)
+paywalled_domains:
+  - nytimes.com
+  - wsj.com
+  - ft.com
+  - bloomberg.com
+  - theinformation.com
+  - washingtonpost.com
+  - economist.com
+
 # X/Twitter via Nitter is best-effort; leave disabled until instance rotation proves out.
 # When disabled, nitter-type sources are skipped even if individually enabled.
 nitter_enabled: false

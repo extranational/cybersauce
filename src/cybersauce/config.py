@@ -57,6 +57,37 @@ _DEFAULT_SCREEN = {
     },
 }
 
+_DEFAULT_TRIAGE = {
+    "enabled": True,
+    "batch_size": 50,
+    "noise_warn_rate": 0.3,
+    "noise_warn_min_items": 10,
+}
+
+_DEFAULT_PUBLISHING = {
+    "publish_threshold": 7,
+    "discard_threshold": 4,
+    "roundup_hour": 16,
+}
+
+_DEFAULT_ENRICHMENT = {
+    "enabled": True,
+    "max_stories": 8,
+    "max_fetches_per_story": 5,
+    "nvd_enabled": True,
+    "nvd_max_per_run": 10,
+}
+
+_DEFAULT_PAYWALLED = [
+    "nytimes.com",
+    "wsj.com",
+    "ft.com",
+    "bloomberg.com",
+    "theinformation.com",
+    "washingtonpost.com",
+    "economist.com",
+]
+
 
 def load_config(root: Path) -> Config:
     path = root / "config.yaml"
@@ -85,6 +116,12 @@ def load_config(root: Path) -> Config:
         else:
             screen_cfg[name] = block
 
+    triage = {**_DEFAULT_TRIAGE, **(data.get("triage") or {})}
+    publishing = {**_DEFAULT_PUBLISHING, **(data.get("publishing") or {})}
+    enrichment = {**_DEFAULT_ENRICHMENT, **(data.get("enrichment") or {})}
+    paywalled = data.get("paywalled_domains")
+    paywalled = list(paywalled) if paywalled is not None else list(_DEFAULT_PAYWALLED)
+
     return Config(
         root=root,
         slack_channel=data["slack_channel"],
@@ -100,6 +137,11 @@ def load_config(root: Path) -> Config:
         curation=curation,
         mdx=dict(data.get("mdx") or {}),
         screen=screen_cfg,
+        triage=triage,
+        publishing=publishing,
+        enrichment=enrichment,
+        paywalled_domains=paywalled,
+        stories_retention_days=int(data.get("stories_retention_days", 7)),
     )
 
 
