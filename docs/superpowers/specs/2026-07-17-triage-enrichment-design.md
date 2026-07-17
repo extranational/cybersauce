@@ -38,7 +38,8 @@ vetted-unreported items, truncated at 28,000 characters. Consequences:
 
 ## Solution overview
 
-The hourly `run` becomes **fetch → screen → triage → enrich → report**:
+The cron `run` (cadence: every ~2–3 hours) becomes
+**fetch → screen → triage → enrich → report**:
 
 ```
 fetch (unchanged)                 screen (unchanged)
@@ -152,18 +153,19 @@ high-impact, and hourly posting turned the digest into a firehose (17
 posts/day at peak). Ranking alone doesn't fix this — the digest needs a
 **publish gate** and a two-tier cadence:
 
-- **Hourly runs post only breaking, high-impact stories:** clusters with
-  triage `impact >= publish_threshold` (default **7**). If no cluster
-  clears the bar, the run is a quiet period — no post at all (most hours
-  should be quiet).
-- **Daily roundup post** (new, once per day at a configured hour, produced
-  by the same hourly `run` when local time matches `roundup_hour`, default
-  16:00): everything that accumulated below the breaking bar but above the
+- **Regular runs (every ~2–3 hours) post only breaking, high-impact
+  stories:** clusters with triage `impact >= publish_threshold` (default
+  **7**). If no cluster clears the bar, the run is a quiet period — no post
+  at all (most runs should be quiet).
+- **Daily roundup post** (new, once per day, produced by the first `run` at
+  or after `roundup_hour` local time, default 16:00 — with a 2–3h cron the
+  trigger must be "first run past the hour", not an exact hour match):
+  everything that accumulated below the breaking bar but above the
   floor — the CVE roundup (§4), advisories, research, and mid-impact
   stories (impact 4–6) in compact one-liner form. Items below
   `discard_threshold` (default **4**) are marked disposition
   `low_impact` — never published, auditable in the DB.
-- Single-item hourly posts are fine *by design* now — they only happen when
+- Single-item breaking posts are fine *by design* now — they only happen when
   something genuinely breaking cleared the bar.
 - **Under-Reported section redefined:** it exists only in the daily roundup
   and only for items triage explicitly tags `low_coverage: true` (high
@@ -171,7 +173,7 @@ posts/day at peak). Ranking alone doesn't fix this — the digest needs a
   CVEs — those are roundup one-liners or discarded.
 
 Expected outcome at the analysis' distribution: ~100 high-impact articles
-over the period become hourly breaking posts (a few per day), the ~287
+over the period become breaking posts (a few per day), the ~287
 mid-tier compress into daily roundups, and the ~128 low-impact are
 discarded — roughly matching the recommended 1–2 posts/day plus rare
 breaking-news extras.
@@ -216,7 +218,7 @@ breaking-news extras.
 ## 5. Enrichment stage
 
 New module `src/cybersauce/pipeline/enrich.py`. Only clusters that will
-actually publish are enriched: hourly runs enrich gate-clearing breaking
+actually publish are enriched: regular runs enrich gate-clearing breaking
 clusters (impact ≥ `publish_threshold`); the daily roundup run additionally
 enriches its top mid-tier stories. Capped at `enrichment.max_stories`
 (default **8**) per run, highest impact first — roundup one-liners and CVE
@@ -251,7 +253,7 @@ roundup lines are never search-enriched. Each enriched cluster gets:
 Budget: ≤8 searches per posting run, ≤24 page fetches total (search results
 and citation links share the per-story cap of 3), 1 triage call + 1 LLM call
 per enriched story. Because only gate-clearing stories are enriched, most
-hourly runs do **zero** searches; realistic volume is a handful of breaking
+runs do **zero** searches; realistic volume is a handful of breaking
 stories per day plus ≤8 at roundup time — comfortably inside Brave's free
 tier (2,000 q/mo), with `max_stories` as the lever.
 
@@ -298,7 +300,7 @@ unenriched leftovers, and composes:
   now event-driven. Breaking posts get no footer; the daily roundup footer
   is `_📬 Daily roundup · breaking news posts as it happens_`.
 
-- Two digest flavors from the same prompt: **breaking** (hourly, only
+- Two digest flavors from the same prompt: **breaking** (regular runs, only
   gate-clearing enriched stories, no roundup) and **roundup** (daily, full
   section set). A flag in the context tells the prompt which it is building.
 - Empty sections omitted — enforced in *code*, not just the prompt: a
@@ -328,7 +330,7 @@ triage:
   noise_warn_min_items: 10        # over trailing 7 days
 
 publishing:
-  publish_threshold: 7            # hourly breaking bar (triage impact 0-10)
+  publish_threshold: 7            # breaking-post bar (triage impact 0-10)
   discard_threshold: 4            # below this -> disposition 'low_impact'
   roundup_hour: 16                # local-time hour for the daily roundup post
 
@@ -356,6 +358,10 @@ paywalled_domains:
 enrichment degrades per §5.5).
 
 `sources.yaml` addition: the CISA KEV source (`type: kev`).
+
+Cadence note: the cron `run` interval is moving to ~2–3 hours (from hourly).
+`lookback_hours: 6` already exceeds the widest interval, so no fetch gap;
+keep it > 2× the cron interval if either changes again.
 
 ## 9. Security posture (unchanged trust boundary)
 
