@@ -229,7 +229,7 @@ roundup lines are never search-enriched. Each enriched cluster gets:
    results kept.
 2. **Paywall filter** — results (and in-corpus links) whose domain is in
    `paywalled_domains` are dropped before any fetch or LLM exposure.
-3. **Page fetches** — up to `enrichment.max_fetches_per_story` (default 3)
+3. **Page fetches** — up to `enrichment.max_fetches_per_story` (default 5)
    of: top search results and any outbound "original source" links found in
    our own fetched copies of the story (vendor advisory, research report,
    CERT bulletin — detected by the enrichment LLM call from the article
@@ -250,8 +250,8 @@ roundup lines are never search-enriched. Each enriched cluster gets:
    original-source line, summary written by the report call from item text.
    Enrichment never raises out of the stage.
 
-Budget: ≤8 searches per posting run, ≤24 page fetches total (search results
-and citation links share the per-story cap of 3), 1 triage call + 1 LLM call
+Budget: ≤8 searches per posting run, ≤40 page fetches total (search results
+and citation links share the per-story cap of 5), 1 triage call + 1 LLM call
 per enriched story. Because only gate-clearing stories are enriched, most
 runs do **zero** searches; realistic volume is a handful of breaking
 stories per day plus ≤8 at roundup time — comfortably inside Brave's free
@@ -337,7 +337,7 @@ publishing:
 enrichment:
   enabled: true
   max_stories: 8
-  max_fetches_per_story: 3
+  max_fetches_per_story: 5
   # model: openai/gpt-4.1         # optional override
   nvd_enabled: true
   nvd_max_per_run: 10
