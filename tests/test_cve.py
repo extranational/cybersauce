@@ -65,12 +65,13 @@ def test_lookup_disabled_skips_http(tmp_path):
 
 def test_roundup_normal_volume():
     entries = [
-        cve.CveInfo("CVE-2026-1111", 9.8, "Ivanti", "EPMM", kev=True, link="https://n.test/1"),
+        cve.CveInfo("CVE-2026-1111", 9.8, "Ivanti", "EPMM", kev=True,
+                    link="https://n.test/1", title="Auth bypass"),
         cve.CveInfo("CVE-2026-2222", None, "", "", link=""),
     ]
     text = cve.build_roundup(entries)
     lines = text.split("\n")
-    assert lines[0] == "`CVE-2026-1111` — Ivanti EPMM — CVSS 9.8 — <https://n.test/1|details> [KEV]"
+    assert lines[0] == "<https://n.test/1|CVE-2026-1111> — Ivanti EPMM — CVSS 9.8 — Auth bypass [KEV]"
     assert lines[1] == "`CVE-2026-2222` — CVSS —"
 
 
@@ -90,3 +91,14 @@ def test_entries_from_items_kev_title_parsing():
     assert entry.kev is True
     assert entry.vendor == "Ivanti" and entry.product == "EPMM"
     assert entry.link == "https://nvd.nist.gov/vuln/detail/CVE-2026-1111"
+    assert entry.title == "Auth bypass"
+
+
+def test_entries_from_items_strips_cve_id_from_title():
+    from cybersauce.pipeline.triage import TriageResult
+    row = {"key": "k1",
+           "title": "CVE-2026-53410: Zoom Clients for Windows TOCTOU Race Condition",
+           "link": "https://cve.threatint.com/CVE/CVE-2026-53410"}
+    results = {"k1": TriageResult(impact=5, cve_ids=["CVE-2026-53410"], cluster="x", kind="cve")}
+    [entry] = cve.entries_from_items([row], results, {})
+    assert entry.title == "Zoom Clients for Windows TOCTOU Race Condition"

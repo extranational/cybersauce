@@ -2,6 +2,7 @@
 CVE roundup section (built deterministically in code, not by the LLM)."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -21,6 +22,7 @@ class CveInfo:
     product: str
     kev: bool = False
     link: str = ""
+    title: str = ""
 
 
 def _parse_nvd(cve_id: str, body: dict) -> CveInfo:
@@ -79,6 +81,19 @@ def lookup(
     return out
 
 
+_TITLE_CVE_PREFIX = re.compile(r"^CVE-\d{4}-\d+[\s:—–-]+", re.IGNORECASE)
+
+
+def _short_title(title: str, is_kev: bool) -> str:
+    """Feed titles restated as a bare description: drop the 'KEV: ' marker,
+    the leading CVE id ('CVE-2026-53410: ...'), and for KEV rows the
+    vendor/product segment already rendered separately."""
+    if is_kev:
+        parts = title.split(" — ")
+        return " — ".join(parts[2:]).strip() if len(parts) >= 3 else ""
+    return _TITLE_CVE_PREFIX.sub("", title.strip()).strip()
+
+
 def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> list[CveInfo]:
     entries: dict[str, CveInfo] = {}
     for row in rows:
@@ -94,6 +109,7 @@ def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> lis
                 vp = parts[1].split(" ", 1)
                 kev_vendor = vp[0]
                 kev_product = vp[1] if len(vp) > 1 else ""
+        short = _short_title(title, is_kev)
         for cve_id in r.cve_ids:
             known = cvss_map.get(cve_id)
             entry = entries.setdefault(
@@ -104,9 +120,12 @@ def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> lis
                     vendor=(known.vendor if known and known.vendor else kev_vendor),
                     product=(known.product if known and known.product else kev_product),
                     link=row["link"],
+                    title=short,
                 ),
             )
             entry.kev = entry.kev or is_kev
+            if not entry.title and short:
+                entry.title = short
     return list(entries.values())
 
 
@@ -132,12 +151,12 @@ def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
         return "\n".join(lines)
     lines = []
     for e in entries:
-        parts = [f"`{e.cve_id}`"]
+        parts = [f"<{e.link}|{e.cve_id}>" if e.link else f"`{e.cve_id}`"]
         if e.vendor or e.product:
             parts.append(f"{e.vendor} {e.product}".strip())
         parts.append(f"CVSS {e.cvss if e.cvss is not None else '—'}")
-        if e.link:
-            parts.append(f"<{e.link}|details>")
+        if e.title:
+            parts.append(e.title)
         line = " — ".join(parts)
         if e.kev:
             line += " [KEV]"
