@@ -35,6 +35,8 @@ EXCERPT_MAX = 160
 _ALLOWED_KEYS = {"title", "excerpt", "date", "top_category", "description", "top_stories", "draft"}
 _REQUIRED_KEYS = ("title", "excerpt", "date", "top_category")
 
+_TITLE_LINE_RE = re.compile(r'^(title:\s*")(.*)(")\s*$', re.M)
+
 _UNESCAPED_BRACE_RE = re.compile(r"(?<!\\)[{}]")
 # Any unescaped '<' breaks the MDX parser, not just '<'+tag: version
 # comparisons like '<= 2.10.4' or '< 2.6.0' fail too. Escape as '\<'.
@@ -78,6 +80,24 @@ def strip_fences(text: str) -> str:
     if text.rstrip().endswith("```"):
         text = text.rstrip()[:-3]
     return text.strip()
+
+
+def repair(text: str) -> str:
+    """Deterministic fixes for LLM slips that validate() would otherwise
+    reject. Currently: an over-long frontmatter title (the prompt's 70-char
+    instruction is routinely ignored for long enriched headlines) is cut at a
+    word boundary with trailing punctuation and dangling connectors dropped."""
+
+    def fit(match: re.Match) -> str:
+        title = match.group(2)
+        if len(title) <= TITLE_MAX:
+            return match.group(0)
+        cut = title[:TITLE_MAX].rsplit(" ", 1)[0].rstrip(" ,;:—–-")
+        while cut.rsplit(" ", 1)[-1].lower() in {"and", "or", "in", "of", "the", "a", "to"}:
+            cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:—–-")
+        return f"{match.group(1)}{cut}{match.group(3)}"
+
+    return _TITLE_LINE_RE.sub(fit, text, count=1)
 
 
 def filename_for(now: datetime) -> str:

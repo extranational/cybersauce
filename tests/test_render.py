@@ -68,3 +68,35 @@ def test_strip_placeholder_all_empty_returns_empty():
     report = ("🔐 *CyberSauce Intel — now*\n"
               "📰 *UNDER-REPORTED*\nNothing to report.\n")
     assert strip_placeholder_sections(report) == ""
+
+
+def test_strip_placeholder_drops_none_sentinel_section():
+    report = ("🔐 *CyberSauce Intel — now*\n"
+              "🚨 *ACTIVE EXPLOITATION*\nreal content line\n"
+              "🔓 *CVEs & KEV*\n(none)\n")
+    out = strip_placeholder_sections(report)
+    assert "real content line" in out
+    assert "CVEs & KEV" not in out and "(none)" not in out
+
+
+def test_strip_section_tags_removes_standalone_and_inline():
+    from cybersauce.pipeline.render import strip_section_tags
+    text = ("🚨 *ACTIVE EXPLOITATION*\n"
+            "[section: ACTIVE EXPLOITATION]\n"
+            "🔥 9 | *Headline*\n"
+            "📰 *UNDER-REPORTED*\n"
+            "[section: UNDER-REPORTED] • *story* (6) — <https://x.test/a|Feed>\n")
+    out = strip_section_tags(text)
+    assert "[section:" not in out
+    assert "🔥 9 | *Headline*" in out
+    assert "• *story* (6) — <https://x.test/a|Feed>" in out
+    # standalone tag line removed entirely, not left blank
+    assert "\n\n🔥" not in out
+
+
+def test_section_tag_mapping():
+    from cybersauce.pipeline.render import section_tag
+    assert section_tag("exploit-activity", False) == "[section: ACTIVE EXPLOITATION]"
+    assert section_tag("breach", False) == "[section: BREACHES & INCIDENTS]"
+    assert section_tag("research", True) == "[section: UNDER-REPORTED]"
+    assert section_tag("advisory", False) == "[section: ADVISORIES]"

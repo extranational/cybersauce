@@ -139,12 +139,12 @@ def _run_locked(
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
     story_blocks = [
-        f"[kind: {c.kind}]\n" + render.story_block(c, enrichments.get(c.label))
+        render.section_tag(c.kind, False) + "\n" + render.story_block(c, enrichments.get(c.label))
         for c in verdict.breaking + (roundup_clusters if roundup_due else [])
         if c.label in enriched_labels or c in verdict.breaking
     ]
     one_liners = [
-        ("[low_coverage] " if c.low_coverage else f"[kind: {c.kind}] ") + render.one_liner(c)
+        render.section_tag(c.kind, c.low_coverage) + " " + render.one_liner(c)
         for c in roundup_clusters
         if c.label not in enriched_labels and c.kind != "cve"
     ] if roundup_due else []
@@ -163,7 +163,9 @@ def _run_locked(
         untrusted={"story_blocks", "roundup_lines", "cve_roundup"},
     )
     try:
-        report = render.strip_placeholder_sections(clean_report(synthesize(prompt, config)))
+        report = render.strip_placeholder_sections(
+            render.strip_section_tags(clean_report(synthesize(prompt, config)))
+        )
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return EXIT_CONFIG
@@ -185,7 +187,7 @@ def _run_locked(
             try:
                 date_iso = mdx.date_iso_for(now)
                 content = mdx.validate(
-                    mdx.strip_fences(mdx.generate(report, config, date_iso)),
+                    mdx.repair(mdx.strip_fences(mdx.generate(report, config, date_iso))),
                     date_iso,
                     report,
                 )
@@ -248,7 +250,7 @@ def _publish_mdx(
     try:
         date_iso = mdx.date_iso_for(now)
         raw = mdx.generate(report_text, config, date_iso)
-        content = mdx.validate(mdx.strip_fences(raw), date_iso, report_text)
+        content = mdx.validate(mdx.repair(mdx.strip_fences(raw)), date_iso, report_text)
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
         path = publish.publish(content, filename, site_repo, filename.removesuffix(".mdx"))

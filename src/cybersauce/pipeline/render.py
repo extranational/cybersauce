@@ -16,6 +16,30 @@ _HEADER_RE = re.compile(r"^\W{0,4}\*[^*]+\*\s*$")
 _PLACEHOLDER_RE = re.compile(
     r"(?i)\b(no (significant|new|notable)|nothing to report)\b"
 )
+_SECTION_TAG_RE = re.compile(r"^\[section: [^\]\n]+\]( |\n|$)", re.M)
+
+# Section routing tags the worker prefixes onto blocks/one-liners so the
+# assembly LLM knows where each belongs; strip_section_tags removes any the
+# LLM leaks into its output. "cve" is absent by design: CVE items live in the
+# code-built roundup, never as tagged blocks.
+SECTION_FOR_KIND = {
+    "exploit-activity": "ACTIVE EXPLOITATION",
+    "breach": "BREACHES & INCIDENTS",
+    "research": "RESEARCH & DEEP DIVES",
+    "advisory": "ADVISORIES",
+}
+
+
+def section_tag(kind: str, low_coverage: bool) -> str:
+    if low_coverage:
+        return "[section: UNDER-REPORTED]"
+    return f"[section: {SECTION_FOR_KIND.get(kind, 'RESEARCH & DEEP DIVES')}]"
+
+
+def strip_section_tags(text: str) -> str:
+    """Remove routing tags the assembly LLM echoed back: standalone tag lines
+    vanish entirely; inline tags lose the tag and its trailing space."""
+    return _SECTION_TAG_RE.sub(lambda m: "" if m.group(1) != " " else "", text)
 
 
 def tier_emoji(impact: int) -> str:
@@ -99,7 +123,7 @@ def strip_placeholder_sections(report: str) -> str:
     kept: list[str] = []
     for header, body in sections:
         body_text = "\n".join(body).strip()
-        if not body_text or _PLACEHOLDER_RE.search(body_text):
+        if not body_text or body_text == "(none)" or _PLACEHOLDER_RE.search(body_text):
             continue
         kept.extend([header, *body])
     if not kept:

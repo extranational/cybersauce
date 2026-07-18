@@ -213,3 +213,23 @@ def test_filename_and_date_iso():
     now = datetime(2026, 7, 14, 15, 3, 21, tzinfo=timezone.utc)
     assert mdx.filename_for(now) == "2026-07-14-1503.mdx"
     assert mdx.date_iso_for(now) == "2026-07-14T15:03:21Z"
+
+
+# --- repair: deterministic fixes for LLM slips ------------------------------
+
+def test_repair_fits_overlong_title_at_word_boundary():
+    long_title = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
+                  " CVE-2026-15410 Exploited in the Wild")
+    content = GOOD_MDX.replace('title: "Critical RCE in WidgetServer"',
+                               f'title: "{long_title}"')
+    repaired = mdx.repair(content)
+    import re
+    title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
+    assert len(title) <= mdx.TITLE_MAX
+    assert not title.endswith((" ", ",", ";", ":", "-"))
+    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
+    assert " and" not in title[-4:]      # no dangling connector
+
+
+def test_repair_leaves_short_title_and_top_stories_untouched():
+    assert mdx.repair(GOOD_MDX) == GOOD_MDX
