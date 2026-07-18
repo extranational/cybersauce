@@ -75,12 +75,12 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
     row = _best_row(cluster)
     if enrichment is not None:
         headline = enrichment.headline
-        summary = enrichment.summary
+        body = [enrichment.tldr, *(f"• {b}" for b in enrichment.bullets)]
         coverage = enrichment.best_coverage_url or row["link"]
         original = enrichment.original_source_url
     else:
         headline = sanitize_title(row["title"], row["summary"] or "", row["link"])
-        summary = (row["summary"] or "")[:SUMMARY_TRIM]
+        body = [(row["summary"] or "")[:SUMMARY_TRIM]]
         coverage = row["link"]
         original = None
 
@@ -94,7 +94,7 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
     if original:
         links.append(f"📄 <{original}|Original: {_host(original)}>")
     links.append(via_line(cluster))
-    return "\n".join([line1, summary, " · ".join(links)])
+    return "\n".join([line1, *body, " · ".join(links)])
 
 
 def one_liner(cluster: Cluster) -> str:

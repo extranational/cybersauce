@@ -50,7 +50,8 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None
 @dataclass
 class Enrichment:
     headline: str
-    summary: str
+    tldr: str
+    bullets: list[str]
     best_coverage_url: str | None
     original_source_url: str | None
 
@@ -120,12 +121,18 @@ def enrich_cluster(
             return value if isinstance(value, str) and value in candidates else None
 
         headline = parsed.get("headline")
-        summary = parsed.get("summary")
-        if not isinstance(headline, str) or not isinstance(summary, str):
+        tldr = parsed.get("tldr")
+        if not isinstance(headline, str) or not isinstance(tldr, str):
             return None
+        raw_bullets = parsed.get("bullets")
+        bullets = [
+            b.strip() for b in (raw_bullets if isinstance(raw_bullets, list) else [])
+            if isinstance(b, str) and b.strip()
+        ]
         return Enrichment(
             headline=headline.strip(),
-            summary=summary.strip(),
+            tldr=tldr.strip(),
+            bullets=bullets,
             best_coverage_url=valid_url(parsed.get("best_coverage_url")),
             original_source_url=valid_url(parsed.get("original_source_url")),
         )

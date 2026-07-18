@@ -28,7 +28,7 @@ FRONTMATTER RULES (a malformed file blocks the site deploy — follow exactly):
 BODY RULES (standard Markdown, converted from the Slack mrkdwn):
 - Drop the Slack header line ("🔐 *CyberSauce Intel — …*"), the "_Monitoring N sources_" line, and the "_⏱ Next update…_" footer.
 - Each section header becomes an h2 with the same emoji, e.g. `## 🔓 VULNERABILITIES & CVEs`. Headings start at `##` — never `#`.
-- Each item becomes a list entry: `- [Title](url) — Source` followed by its summary sentences on the next line. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
+- Each item becomes a list entry: `- [Title](url) — Source` followed by its TLDR sentence on the next line, then any `• detail` lines as an indented Markdown sub-list (`  - detail`), one per line, kept verbatim. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
 - Convert `*bold*` to `**bold**` and keep `_italic_` and `` `code` `` as-is.
 - Cover every section and item from the source report — do not drop or add stories.
 - Preserve the story blocks' Coverage / Original / via links exactly as given; never substitute or invent URLs.

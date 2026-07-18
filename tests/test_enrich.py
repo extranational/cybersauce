@@ -74,7 +74,8 @@ def test_enrich_cluster_validates_urls(tmp_path, monkeypatch):
                               text="<p>coverage body</p>")
     client = httpx.Client(transport=httpx.MockTransport(handler))
     llm_out = json.dumps({"headline": "Ivanti EPMM zero-days exploited",
-                          "summary": "What happened. Why it matters. Patch now.",
+                          "tldr": "What happened.",
+                          "bullets": ["who is affected", "what is stolen"],
                           "best_coverage_url": "https://good.test/best",
                           "original_source_url": "https://vendor.test/adv"})
     monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
@@ -87,13 +88,14 @@ def test_enrich_cluster_rejects_minted_urls(tmp_path, monkeypatch):
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
     client = httpx.Client(transport=httpx.MockTransport(
         lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
-    llm_out = json.dumps({"headline": "h", "summary": "s",
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b1", "", 42],
                           "best_coverage_url": "https://minted.test/nope",
                           "original_source_url": None})
     monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
     result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
     assert result.best_coverage_url is None      # minted URL rejected, not emitted
-    assert result.summary == "s"                 # summary still usable
+    assert result.tldr == "s"                    # tldr still usable
+    assert result.bullets == ["b1"]              # non-string/empty bullets dropped
 
 
 def test_enrich_cluster_llm_failure_returns_none(tmp_path, monkeypatch):
@@ -109,7 +111,7 @@ def test_enrich_clusters_caps_at_max_stories(tmp_path, monkeypatch):
     calls = []
     def fake_enrich(cluster, config, client):
         calls.append(cluster.label)
-        return enrich.Enrichment(headline=cluster.label, summary="s",
+        return enrich.Enrichment(headline=cluster.label, tldr="s", bullets=[],
                                  best_coverage_url=None, original_source_url=None)
     monkeypatch.setattr(enrich, "enrich_cluster", fake_enrich)
     cfg = _enrich_config(tmp_path)

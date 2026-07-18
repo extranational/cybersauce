@@ -24,20 +24,27 @@ def test_tier_emoji():
 
 def test_story_block_enriched_exact_format():
     e = Enrichment(headline="Ivanti EPMM zero-days chained in the wild",
-                   summary="What happened. Why it matters. Patch now.",
+                   tldr="Ivanti EPMM zero-days are being chained in the wild.",
+                   bullets=["enterprise EPMM deployments",
+                            "unauthenticated remote code execution",
+                            "chained auth-bypass and RCE flaws"],
                    best_coverage_url="https://www.bleepingcomputer.com/a",
                    original_source_url="https://forums.ivanti.com/adv")
     block = story_block(_cluster(), e)
     lines = block.split("\n")
     assert lines[0] == "🔥 9 | *Ivanti EPMM zero-days chained in the wild* `CVE-2026-4427` `CVE-2026-4428`"
-    assert lines[1] == "What happened. Why it matters. Patch now."
-    assert lines[2] == ("📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
+    assert lines[1] == "Ivanti EPMM zero-days are being chained in the wild."
+    assert lines[2] == "• enterprise EPMM deployments"
+    assert lines[3] == "• unauthenticated remote code execution"
+    assert lines[4] == "• chained auth-bypass and RCE flaws"
+    assert lines[5] == ("📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
                         " · 📄 <https://forums.ivanti.com/adv|Original: forums.ivanti.com>"
                         " · 👁 via @vxunderground, r/blueteamsec (+1)")
 
 
 def test_story_block_update_prefix():
-    e = Enrichment(headline="h", summary="s", best_coverage_url=None, original_source_url=None)
+    e = Enrichment(headline="h", tldr="s", bullets=[],
+                   best_coverage_url=None, original_source_url=None)
     block = story_block(_cluster(is_update=True, update_reason="exploitation began"), e)
     assert block.startswith("↑ UPDATE | 🔥 9 | *h*")
 
