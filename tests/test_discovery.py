@@ -63,6 +63,26 @@ def test_vanity_self_link_suppressed(conn):
     assert obs == []
 
 
+def test_reddit_self_link_suppressed(conn):
+    seed_items(
+        conn,
+        [
+            make_item(
+                1,
+                link="https://www.reddit.com/r/netsec/comments/abc123/some_post/",
+                raw_html=(
+                    'crosspost: <a href="https://www.reddit.com/r/netsec/comments/abc123/'
+                    'some_post/">this post</a> and see https://reddit.com/r/blueteamsec too'
+                ),
+            )
+        ],
+    )
+    obs = extract_observations(store.select_vetted_since(conn, ""))
+    urls = {o.url for o in obs}
+    assert "https://www.reddit.com/r/netsec" not in urls  # post's own subreddit
+    assert "https://www.reddit.com/r/blueteamsec" in urls  # other subs still observed
+
+
 def test_byline_suppression(conn):
     items = [
         article(n, source="Blog", html=f"by https://x.com/staffwriter — story {n}")

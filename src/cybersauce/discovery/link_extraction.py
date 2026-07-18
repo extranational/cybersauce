@@ -58,6 +58,12 @@ def extract_observations(rows: list[sqlite3.Row]) -> list[Observation]:
         # Vanity self-link: article on example.com pointing at @example
         if handle.lstrip("@").lower() == _second_level(row["link"]):
             return
+        # Reddit self-link: post in r/sub pointing at r/sub (its own URL
+        # appears in raw_html/summary)
+        if kind == "reddit":
+            citing = REDDIT_RE.match(row["link"])
+            if citing and f"r/{citing.group(1).lower()}" == handle.lower():
+                return
         key = (url.lower(), row["link"])
         observations.setdefault(
             key,
