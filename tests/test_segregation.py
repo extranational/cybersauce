@@ -126,7 +126,6 @@ def make_report_envelope(story_summary="Story 1 summary text"):
         ],
         roundup_lines=["• *minor-story* (5) — <https://example.com/2|Feed 2>"],
         cve_roundup="`CVE-2026-0001` — CVSS —",
-        digest_kind="roundup",
         timestamp=format_timestamp(
             datetime(2026, 7, 9, 20, 5, tzinfo=timezone.utc), "America/Los_Angeles"
         ),
@@ -155,7 +154,6 @@ def test_build_envelope_renders_all_placeholders():
     env = make_report_envelope()
     full = env.system + env.user
     for key in (
-        "digest_kind",
         "timestamp",
         "source_count",
         "story_count",

@@ -70,12 +70,12 @@ triage:
   noise_warn_rate: 0.3            # per-source noise-rate warning threshold
   noise_warn_min_items: 10        # over trailing 7 days
 
-# Publication policy: breaking posts (impact >= publish_threshold) any run;
-# one daily roundup at/after roundup_hour local time.
+# Publication policy: every run posts the full digest — breaking stories
+# (impact >= publish_threshold) as story blocks, mid-tier as one-liners,
+# plus the CVE roundup. Below discard_threshold is never published.
 publishing:
-  publish_threshold: 7            # breaking-post bar (triage impact 0-10)
+  publish_threshold: 7            # story-block bar (triage impact 0-10)
   discard_threshold: 4            # below this -> disposition 'low_impact'
-  roundup_hour: 16                # local-time hour for the daily roundup post
 
 # Per-story enrichment: Brave search (BRAVE_SEARCH_API_KEY in .env; optional,
 # degrades to in-corpus links) + page fetches + one LLM summary call.

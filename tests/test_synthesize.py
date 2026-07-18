@@ -23,7 +23,6 @@ def test_template_renders_all_placeholders():
         story_blocks=["[kind: breach]\n🔥 9 | *Story 1*\nsummary text"],
         roundup_lines=["• *minor-story* (5) — <https://example.com/2|Feed 2>"],
         cve_roundup="`CVE-2026-0001` — CVSS —",
-        digest_kind="roundup",
         timestamp=format_timestamp(
             datetime(2026, 7, 9, 20, 5, tzinfo=timezone.utc), "America/Los_Angeles"
         ),

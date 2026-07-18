@@ -134,6 +134,7 @@ def run_triage(
                 "id": f"i{start + i}",
                 "source": row["source"],
                 "title": row["title"],
+                "link": row["link"],
                 "summary": (row["summary"] or "")[:SUMMARY_TRIM],
             }
             for i, row in enumerate(batch)

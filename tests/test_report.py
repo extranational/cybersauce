@@ -9,7 +9,6 @@ from cybersauce import screen, store
 from cybersauce.models import Config, Item
 from cybersauce.pipeline import cve as cve_mod
 from cybersauce.pipeline import enrich as enrich_mod
-from cybersauce.pipeline import policy as policy_mod
 from cybersauce.pipeline import synthesize
 from cybersauce.pipeline import triage as triage_mod
 from cybersauce.pipeline.triage import TriageResult
@@ -27,8 +26,8 @@ REPORT = "🔐 *CyberSauce Intel*\nthe report"
 @pytest.fixture(autouse=True)
 def _default_pipeline(monkeypatch):
     """v0.3 pipeline defaults for the legacy flow tests: every item triages as
-    a gate-clearing breaking story, enrichment falls back, and the daily
-    roundup is never due. Individual tests override as needed."""
+    a gate-clearing breaking story and enrichment falls back. Individual tests
+    override as needed."""
     monkeypatch.setattr(
         triage_mod, "run_triage",
         lambda rows, index, config: {
@@ -37,7 +36,6 @@ def _default_pipeline(monkeypatch):
         },
     )
     monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config: {})
-    monkeypatch.setattr(policy_mod, "should_post_roundup", lambda c, n, cfg: False)
 
 
 def seed(conn, n=2):
@@ -332,7 +330,7 @@ def pipeline_env(tmp_path, monkeypatch):
         root=tmp_path, slack_channel="C1", model="m", base_url="u",
         lookback_hours=6, timezone="UTC", nitter_enabled=False, nitter_instances=[],
         triage={"enabled": True, "batch_size": 50},
-        publishing={"publish_threshold": 7, "discard_threshold": 4, "roundup_hour": 16},
+        publishing={"publish_threshold": 7, "discard_threshold": 4},
         enrichment={"enabled": False},  # fallback rendering path
         mdx={},
         screen={"enabled": False},
@@ -367,7 +365,7 @@ def _stub_triage(monkeypatch, verdicts: dict[str, TriageResult]):
     )
 
 
-def test_breaking_run_publishes_only_gate_clearers(pipeline_env, monkeypatch):
+def test_every_run_posts_breaking_blocks_and_midtier_one_liners(pipeline_env, monkeypatch):
     conn, config, posted = pipeline_env
     k_hot = _add_vetted(conn, 1, "Ivanti exploited", "https://x.test/hot")
     k_mid = _add_vetted(conn, 2, "Minor advisory", "https://x.test/mid")
@@ -376,16 +374,16 @@ def test_breaking_run_publishes_only_gate_clearers(pipeline_env, monkeypatch):
         k_mid: TriageResult(impact=5, cluster="minor", kind="advisory"),
     })
     assert report.run([], config, conn) == 0
-    assert "Ivanti exploited" in posted[0]
-    assert "Minor advisory" not in posted[0]
+    assert "Ivanti exploited" in posted[0]         # breaking story block
+    assert "*minor*" in posted[0]                  # mid-tier one-liner, same post
     dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
-    assert dispo[k_hot] == "reported" and dispo[k_mid] == "pending"
+    assert dispo[k_hot] == "reported" and dispo[k_mid] == "reported"
 
 
 def test_low_impact_discarded_never_posts(pipeline_env, monkeypatch):
     conn, config, posted = pipeline_env
-    k = _add_vetted(conn, 1, "Obscure CMS XSS", "https://x.test/a")
-    _stub_triage(monkeypatch, {k: TriageResult(impact=2, cluster="obscure", kind="cve")})
+    k = _add_vetted(conn, 1, "Obscure CMS XSS writeup", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(impact=2, cluster="obscure", kind="research")})
     assert report.run([], config, conn) == 0
     assert posted == []
     row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
@@ -403,9 +401,8 @@ def test_duplicate_suppressed(pipeline_env, monkeypatch):
     assert row["disposition"] == "duplicate"
 
 
-def test_roundup_posts_midtier_and_cve_section(pipeline_env, monkeypatch):
+def test_every_run_posts_cve_roundup_section(pipeline_env, monkeypatch):
     conn, config, posted = pipeline_env
-    monkeypatch.setattr(policy_mod, "should_post_roundup", lambda c, n, cfg: True)
     monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
     k_mid = _add_vetted(conn, 1, "Notable research", "https://x.test/mid")
     k_cve = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
@@ -418,9 +415,35 @@ def test_roundup_posts_midtier_and_cve_section(pipeline_env, monkeypatch):
     assert report.run([], config, conn) == 0
     assert "research-story" in posted[0]          # mid-tier one-liner present
     assert "CVE-2026-1111" in posted[0]           # CVE roundup line present
-    assert store.kv_get(conn, "last_roundup_date") is not None
     dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
     assert dispo[k_mid] == "reported" and dispo[k_cve] == "reported"
+
+
+def test_midtier_cve_never_enriched_breaking_cve_not_in_roundup(pipeline_env, monkeypatch):
+    """Mid-tier CVE records go only to the code-built roundup (never enriched
+    into story blocks); a breaking-tier CVE cluster gets a block and stays out
+    of the roundup to avoid a duplicate entry."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    enriched_with = []
+    monkeypatch.setattr(
+        enrich_mod, "enrich_clusters",
+        lambda clusters, config_: enriched_with.extend(clusters) or {},
+    )
+    k_hot = _add_vetted(conn, 1, "KEV: CVE-2026-2222 — Acme VPN — RCE", "https://x.test/hot")
+    k_mid = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
+                        "https://x.test/mid")
+    _stub_triage(monkeypatch, {
+        k_hot: TriageResult(impact=9, cluster="acme-vpn-rce", kind="cve",
+                            cve_ids=["CVE-2026-2222"]),
+        k_mid: TriageResult(impact=5, cluster="ivanti-kev", kind="cve",
+                            cve_ids=["CVE-2026-1111"]),
+    })
+    assert report.run([], config, conn) == 0
+    assert [c.label for c in enriched_with] == ["acme-vpn-rce"]   # midtier cve skipped
+    roundup = posted[0].split("CVE ROUNDUP")[1]
+    assert "CVE-2026-1111" in roundup
+    assert "CVE-2026-2222" not in roundup                          # block only
 
 
 def test_all_placeholder_report_becomes_quiet(pipeline_env, monkeypatch):

@@ -171,7 +171,6 @@ def test_v03_defaults(tmp_path):
     assert config.triage["noise_warn_min_items"] == 10
     assert config.publishing["publish_threshold"] == 7
     assert config.publishing["discard_threshold"] == 4
-    assert config.publishing["roundup_hour"] == 16
     assert config.enrichment["enabled"] is True
     assert config.enrichment["max_stories"] == 8
     assert config.enrichment["max_fetches_per_story"] == 5
@@ -190,7 +189,7 @@ def test_v03_overrides(tmp_path):
     )
     config = load_config(tmp_path)
     assert config.publishing["publish_threshold"] == 5
-    assert config.publishing["roundup_hour"] == 16  # merged, not replaced
+    assert config.publishing["discard_threshold"] == 4  # merged, not replaced
     assert config.paywalled_domains == ["example.com"]
 
 

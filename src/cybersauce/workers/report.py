@@ -64,8 +64,7 @@ def _run_locked(
     if expired:
         print(f"expired {expired} stale pending item(s)")
 
-    roundup_due = policy.should_post_roundup(conn, now, config)
-    if not rows and not roundup_due:
+    if not rows:
         print("quiet period: nothing new to report")
         if not dry_run:
             store.record_run(conn, "report", {"items": 0, "posted_messages": 0})
@@ -111,51 +110,52 @@ def _run_locked(
         store.set_disposition(conn, [k for c in verdict.duplicates for k in c.keys], "duplicate")
         store.set_disposition(conn, [k for c in verdict.discard for k in c.keys], "low_impact")
 
-    publish_list = list(verdict.breaking)
-    roundup_clusters: list[triage.Cluster] = []
-    if roundup_due:
-        roundup_clusters = verdict.midtier
-        publish_list += roundup_clusters
-    if not publish_list and not (roundup_due and roundup_clusters):
+    # Every run posts the full digest: breaking + mid-tier + CVE roundup.
+    # Mid-tier CVE records live only in the code-built roundup, never as
+    # story blocks; a breaking-tier CVE cluster still gets a block, so its
+    # rows are kept out of the roundup to avoid a duplicate entry.
+    publish_list = verdict.breaking + verdict.midtier
+    breaking_keys = {k for c in verdict.breaking for k in c.keys}
+    cve_rows = [
+        r for r in rows
+        if results.get(r["key"]) and results[r["key"]].kind == "cve"
+        and r["key"] not in breaking_keys
+    ]
+    if not publish_list and not cve_rows:
         print("quiet period: nothing cleared the publish bar")
         if not dry_run:
             store.record_run(conn, "report", {"items": len(rows), "posted_messages": 0})
         return EXIT_OK
 
-    # -- enrichment (best-effort) ------------------------------------------
-    enrichments = enrich.enrich_clusters(verdict.breaking + (
-        roundup_clusters if roundup_due else []
-    ), config)
+    # -- enrichment (best-effort; capped at max_stories, highest impact first)
+    block_candidates = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
+    enrichments = enrich.enrich_clusters(block_candidates, config)
 
-    # -- CVE roundup (roundup digests only) --------------------------------
-    cve_roundup = ""
-    if roundup_due:
-        cve_rows = [r for r in rows if results.get(r["key"]) and results[r["key"]].kind == "cve"]
-        all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
-        with httpx.Client() as nvd_client:
-            cvss_map = cve.lookup(conn, all_ids, config, nvd_client)
-        cve_roundup = cve.build_roundup(cve.entries_from_items(cve_rows, results, cvss_map))
+    # -- CVE roundup --------------------------------------------------------
+    all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
+    with httpx.Client() as nvd_client:
+        cvss_map = cve.lookup(conn, all_ids, config, nvd_client)
+    cve_roundup = cve.build_roundup(cve.entries_from_items(cve_rows, results, cvss_map))
 
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
     story_blocks = [
         render.section_tag(c.kind, False) + "\n" + render.story_block(c, enrichments.get(c.label))
-        for c in verdict.breaking + (roundup_clusters if roundup_due else [])
+        for c in block_candidates
         if c.label in enriched_labels or c in verdict.breaking
     ]
     one_liners = [
         render.section_tag(c.kind, c.low_coverage) + " " + render.one_liner(c)
-        for c in roundup_clusters
+        for c in verdict.midtier
         if c.label not in enriched_labels and c.kind != "cve"
-    ] if roundup_due else []
+    ]
 
-    digest_kind = "roundup" if roundup_due else "breaking"
     enabled_count = sum(
         1 for s in sources
         if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
     )
     context = build_assembly_context(
-        story_blocks, one_liners, cve_roundup, digest_kind,
+        story_blocks, one_liners, cve_roundup,
         format_timestamp(now, config.timezone), str(enabled_count),
     )
     prompt = build_envelope(
@@ -175,10 +175,9 @@ def _run_locked(
     if not report or report.strip() == NO_RELEVANT_ITEMS:
         report = NO_RELEVANT_ITEMS
 
-    published_keys = [k for c in publish_list for k in c.keys] + (
-        [r["key"] for r in rows if results.get(r["key"]) and results[r["key"]].kind == "cve"]
-        if roundup_due else []
-    )
+    published_keys = [k for c in publish_list for k in c.keys] + [
+        r["key"] for r in cve_rows
+    ]
 
     if dry_run:
         print("\n--- report (dry run, not posted) ---\n")
@@ -219,15 +218,13 @@ def _run_locked(
         mdx_file, mdx_error = _publish_mdx(report, config, now)
         stories.record_published(conn, publish_list)
         store.prune_stories(conn, config.stories_retention_days)
-        if roundup_due and posted:
-            policy.mark_roundup_posted(conn, now, config)
 
     store.mark_reported(conn, published_keys)
     summary = {
         "items": len(rows),
         "posted_messages": posted,
-        "digest_kind": digest_kind,
         "breaking": len(verdict.breaking),
+        "midtier": len(verdict.midtier),
         "duplicates": len(verdict.duplicates),
         "discarded": len(verdict.discard),
     }

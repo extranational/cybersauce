@@ -98,12 +98,10 @@ def build_assembly_context(
     story_blocks: list[str],
     roundup_lines: list[str],
     cve_roundup: str,
-    digest_kind: str,
     timestamp: str,
     source_count: str,
 ) -> dict[str, str]:
     return {
-        "digest_kind": digest_kind,
         "timestamp": timestamp,
         "source_count": source_count,
         "story_count": str(len(story_blocks)),

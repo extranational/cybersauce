@@ -67,7 +67,6 @@ _DEFAULT_TRIAGE = {
 _DEFAULT_PUBLISHING = {
     "publish_threshold": 7,
     "discard_threshold": 4,
-    "roundup_hour": 16,
 }
 
 _DEFAULT_ENRICHMENT = {

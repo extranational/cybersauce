@@ -1,18 +1,12 @@
-"""Publication policy: the impact gate and two-tier cadence (spec §3).
-Breaking posts any run; one roundup per day at/after roundup_hour local;
-sub-floor clusters are never published."""
+"""Publication policy: the impact gate (spec §3). Breaking clusters post as
+full story blocks, mid-tier as one-liners — every run; sub-floor clusters are
+never published."""
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from cybersauce import store
 from cybersauce.models import Config
 from cybersauce.pipeline.triage import Cluster
-
-ROUNDUP_KV_KEY = "last_roundup_date"
 
 
 @dataclass
@@ -37,18 +31,3 @@ def partition(clusters: list[Cluster], config: Config) -> PolicyResult:
         else:
             result.midtier.append(cluster)
     return result
-
-
-def _local(now: datetime, config: Config) -> datetime:
-    return now.astimezone(ZoneInfo(config.timezone))
-
-
-def should_post_roundup(conn: sqlite3.Connection, now: datetime, config: Config) -> bool:
-    local = _local(now, config)
-    if local.hour < int(config.publishing.get("roundup_hour", 16)):
-        return False
-    return store.kv_get(conn, ROUNDUP_KV_KEY) != local.date().isoformat()
-
-
-def mark_roundup_posted(conn: sqlite3.Connection, now: datetime, config: Config) -> None:
-    store.kv_set(conn, ROUNDUP_KV_KEY, _local(now, config).date().isoformat())
