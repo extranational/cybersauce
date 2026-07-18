@@ -81,7 +81,7 @@ publishing:
 # degrades to in-corpus links) + page fetches + one LLM summary call.
 enrichment:
   enabled: true
-  max_stories: 8
+  max_stories_per_section: 3   # full story blocks per digest section, by impact
   max_fetches_per_story: 5
   # model: openai/gpt-4.1         # optional override
   nvd_enabled: true

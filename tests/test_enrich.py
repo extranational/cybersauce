@@ -107,7 +107,7 @@ def test_enrich_cluster_llm_failure_returns_none(tmp_path, monkeypatch):
     assert enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client) is None
 
 
-def test_enrich_clusters_caps_at_max_stories(tmp_path, monkeypatch):
+def test_enrich_clusters_caps_per_section(tmp_path, monkeypatch):
     calls = []
     def fake_enrich(cluster, config, client):
         calls.append(cluster.label)
@@ -115,8 +115,14 @@ def test_enrich_clusters_caps_at_max_stories(tmp_path, monkeypatch):
                                  best_coverage_url=None, original_source_url=None)
     monkeypatch.setattr(enrich, "enrich_cluster", fake_enrich)
     cfg = _enrich_config(tmp_path)
-    cfg.enrichment["max_stories"] = 2
-    clusters = [Cluster(label=f"c{i}", impact=9 - i, kind="breach", cve_ids=[],
+    cfg.enrichment["max_stories_per_section"] = 2
+    breaches = [Cluster(label=f"b{i}", impact=9 - i, kind="breach", cve_ids=[],
                         keys=[], rows=[]) for i in range(4)]
-    out = enrich.enrich_clusters(clusters, cfg)
-    assert calls == ["c0", "c1"] and set(out) == {"c0", "c1"}
+    research = [Cluster(label="r0", impact=5, kind="research", cve_ids=[],
+                        keys=[], rows=[])]
+    # low_coverage routes to UNDER-REPORTED: its own section budget, not breach's
+    under = [Cluster(label="u0", impact=4, kind="breach", cve_ids=[],
+                     keys=[], rows=[], low_coverage=True)]
+    out = enrich.enrich_clusters(breaches + research + under, cfg)
+    assert calls == ["b0", "b1", "r0", "u0"]     # b2/b3 skipped: breach cap hit
+    assert set(out) == {"b0", "b1", "r0", "u0"}

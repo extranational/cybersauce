@@ -141,15 +141,27 @@ def enrich_cluster(
         return None
 
 
+def _section_key(cluster: Cluster) -> str:
+    # mirrors render.section_tag routing (render imports this module, so the
+    # mapping can't be shared): low-coverage stories go to UNDER-REPORTED,
+    # everything else sections by kind
+    return "under-reported" if cluster.low_coverage else cluster.kind
+
+
 def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrichment]:
     if not config.enrichment.get("enabled", True):
         return {}
-    max_stories = int(config.enrichment.get("max_stories", 8))
+    per_section = int(config.enrichment.get("max_stories_per_section", 3))
+    taken: dict[str, int] = {}
     out: dict[str, Enrichment] = {}
     with httpx.Client(follow_redirects=True,
                       headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
-        for cluster in sorted(clusters, key=lambda c: -c.impact)[:max_stories]:
+        for cluster in sorted(clusters, key=lambda c: -c.impact):
+            section = _section_key(cluster)
+            if taken.get(section, 0) >= per_section:
+                continue
             result = enrich_cluster(cluster, config, client)
             if result is not None:
                 out[cluster.label] = result
+                taken[section] = taken.get(section, 0) + 1
     return out

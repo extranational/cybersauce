@@ -127,7 +127,7 @@ def _run_locked(
             store.record_run(conn, "report", {"items": len(rows), "posted_messages": 0})
         return EXIT_OK
 
-    # -- enrichment (best-effort; capped at max_stories, highest impact first)
+    # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
     block_candidates = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
     enrichments = enrich.enrich_clusters(block_candidates, config)
 
