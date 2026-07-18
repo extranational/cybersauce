@@ -1,0 +1,148 @@
+"""Story enrichment: web search, citation-following page fetches, and one LLM
+call per publishable story that picks best coverage + original source and
+writes the standardized summary. Everything here is best-effort — any failure
+degrades to the unenriched fallback; nothing raises out of the stage."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+import httpx
+from bs4 import BeautifulSoup
+
+from cybersauce.models import Config
+from cybersauce.pipeline import websearch
+from cybersauce.pipeline.synthesize import synthesize
+from cybersauce.pipeline.triage import Cluster
+from cybersauce.report_context import build_envelope
+from cybersauce.screen.heuristics import HeuristicScreener
+
+PAGE_CHARS = 8000
+_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+
+
+def extract_urls(text: str) -> list[str]:
+    return list(dict.fromkeys(m.group(0).rstrip(".,;") for m in _URL_RE.finditer(text)))
+
+
+def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None:
+    """Fetched pages are transient (never stored as items) but still pass the
+    heuristic screen — a hard signal discards the page entirely."""
+    try:
+        resp = client.get(url, timeout=10)
+        resp.raise_for_status()
+    except Exception:
+        return None
+    if "html" not in resp.headers.get("content-type", "html"):
+        return None
+    text = BeautifulSoup(resp.text, "html.parser").get_text(separator=" ", strip=True)
+    text = text[:PAGE_CHARS]
+    try:
+        result = HeuristicScreener(config.screen).scan({"content": text}, kind="enrichment_page")
+        if any(s.severity == "hard" for s in result.signals):
+            return None
+    except Exception:
+        return None  # screener crash: fail CLOSED for transient pages
+    return text
+
+
+@dataclass
+class Enrichment:
+    headline: str
+    summary: str
+    best_coverage_url: str | None
+    original_source_url: str | None
+
+
+def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> list[str]:
+    urls: list[str] = [r["link"] for r in cluster.rows if r["link"]]
+    for row in cluster.rows:
+        urls.extend(extract_urls((row["summary"] or "") + " " + (row["raw_html"] or "")))
+    urls.extend(r.url for r in results)
+    return list(dict.fromkeys(urls))
+
+
+def enrich_cluster(
+    cluster: Cluster, config: Config, client: httpx.Client
+) -> Enrichment | None:
+    try:
+        query = cluster.label.replace("-", " ")
+        if cluster.cve_ids:
+            query += " " + " ".join(cluster.cve_ids)
+        results = websearch.strip_paywalled(
+            websearch.search(query, client), config.paywalled_domains
+        )
+        candidates = [
+            u for u in _candidate_urls(cluster, results)
+            if not websearch.is_paywalled(u, config.paywalled_domains)
+        ]
+
+        max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
+        pages: list[tuple[str, str]] = []
+        for url in [r.url for r in results] + [
+            u for u in candidates if u not in {r.url for r in results}
+        ]:
+            if len(pages) >= max_fetches:
+                break
+            text = fetch_readable(url, client, config)
+            if text:
+                pages.append((url, text))
+                # pages can reveal further citation links (e.g. vendor advisories)
+                for found in extract_urls(text):
+                    if found not in candidates and not websearch.is_paywalled(
+                        found, config.paywalled_domains
+                    ):
+                        candidates.append(found)
+
+        material_parts = [
+            f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
+            for row in cluster.rows
+        ]
+        material_parts += [f"[search result] {r.title} ({r.url}): {r.snippet}" for r in results]
+        material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
+
+        template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
+        envelope = build_envelope(
+            template,
+            {
+                "label": cluster.label,
+                "cve_ids": ", ".join(cluster.cve_ids) or "none",
+                "candidate_urls": "\n".join(candidates) or "(none)",
+                "material": "\n\n".join(material_parts),
+            },
+            untrusted={"material"},
+        )
+        raw = synthesize(envelope, config, model=config.enrichment.get("model"), max_tokens=1000)
+        parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
+
+        def valid_url(value) -> str | None:
+            return value if isinstance(value, str) and value in candidates else None
+
+        headline = parsed.get("headline")
+        summary = parsed.get("summary")
+        if not isinstance(headline, str) or not isinstance(summary, str):
+            return None
+        return Enrichment(
+            headline=headline.strip(),
+            summary=summary.strip(),
+            best_coverage_url=valid_url(parsed.get("best_coverage_url")),
+            original_source_url=valid_url(parsed.get("original_source_url")),
+        )
+    except Exception as e:
+        print(f"enrich: {cluster.label} failed ({e}); falling back")
+        return None
+
+
+def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrichment]:
+    if not config.enrichment.get("enabled", True):
+        return {}
+    max_stories = int(config.enrichment.get("max_stories", 8))
+    out: dict[str, Enrichment] = {}
+    with httpx.Client(follow_redirects=True,
+                      headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
+        for cluster in sorted(clusters, key=lambda c: -c.impact)[:max_stories]:
+            result = enrich_cluster(cluster, config, client)
+            if result is not None:
+                out[cluster.label] = result
+    return out

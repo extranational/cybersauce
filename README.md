@@ -11,13 +11,17 @@ Ingest / screen / consume, with a hard trust boundary in the middle:
 ```
  INGEST (writes raw)          SCREEN (raw→vetted)           CONSUME (reads vetted)
  ─────────────────           ───────────────────           ──────────────────────
- fetch    (hourly)  ────►  Screen(Items)    ──chains──►  report → Slack
+ fetch (2-3h) ──► Screen(Items) ──► triage ──► enrich ──► report → Slack
  discover (daily)   ────►  Screen(Sources)  ──┐
    └─ inbox drain   ────►  Screen(Inbox)    ──┴───────►  curate (daily) → verdicts
  curate history fetch ──►  Screen(CandidateItems) ─┘         │
                                                     human gate ──► source list
                     └────── state/cybersauce.db (SQLite, WAL) ──────┘
 ```
+
+### Publishing policy (v0.3)
+
+Every cron `run` (every 2-3h) triages pending items with one cheap LLM call (impact 0-10, story clustering, CVE extraction, kind classification). Breaking stories (impact ≥ 7) post on any run; mid-tier items (4-6) accumulate and post once daily in a roundup at/after 16:00 local; items below 4 are discarded as `low_impact` and never post. Re-coverage of a story published in the last 7 days is suppressed via story-fingerprint memory (material developments post as `↑ UPDATE`). Roundup digests include a deterministic CVE/KEV section (NVD CVSS scores, KEV markers, vendor rollups at high volume). Each publishable story is enriched via Brave web search plus citation-following page fetches — paywalled domains (`paywalled_domains` in `config.yaml`) are never linked or fetched — and summarized in a standardized block; without a `BRAVE_SEARCH_API_KEY` enrichment degrades to in-corpus links.
 
 All untrusted input — fetched items, discovery observations, inbox drops, candidate history — lands with `status='raw'` and passes through the security screen (`src/cybersauce/screen/`) before any consumer sees it. The screen is the *only* code path that can move rows to `vetted` or `quarantined` (enforced by a write-barrier test). Design docs: `docs/plans/2026-07-13-architecture-redesign.md`, `docs/content-borne-attack-screening-2026-07-13.md`, `docs/content-segregation-implementation-guide.md`.
 
@@ -45,6 +49,7 @@ cp .env.example .env    # then fill in the two secrets
 | `OPENROUTER_API_KEY` | OpenRouter key; models are set in `config.yaml` (`model:`, optional `curation.model:`) |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-…`) with the `chat:write` scope, invited to the target channel |
 | `SAFEPROMPT_API_KEY` | *(optional)* [SafePrompt](https://safeprompt.dev) key for hosted injection screening; absent = heuristics-only |
+| `BRAVE_SEARCH_API_KEY` | *(optional)* Brave Search key for story enrichment; absent = enrichment falls back to in-corpus links |
 
 ## Usage
 
@@ -72,7 +77,7 @@ Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` 
 
 | Cadence | Command |
 |---|---|
-| hourly | `uv run --directory <repo root> cybersauce run` |
+| every 2-3h | `uv run --directory <repo root> cybersauce run` |
 | daily | `uv run --directory <repo root> cybersauce discover` |
 | daily, after discover | `uv run --directory <repo root> cybersauce curate` |
 
@@ -92,7 +97,12 @@ Append to `sources.yaml`:
   - name: "@handle (X)"
     type: nitter
     handle: handle
+  - name: CISA KEV
+    type: kev
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
 ```
+
+The `kev` type diffs the CISA Known Exploited Vulnerabilities catalog against a cursor (`state/scratch/kev.json`): the first run baselines silently, later runs emit one item per new KEV entry.
 
 X/Nitter sources are additionally gated by `nitter_enabled` in `config.yaml` (off by default — public Nitter instances are unreliable; flip it on once rotation proves out).
 

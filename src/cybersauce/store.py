@@ -29,7 +29,12 @@ CREATE TABLE IF NOT EXISTS items (
     published   TEXT,                             -- ISO-8601 UTC or NULL
     first_seen  TEXT NOT NULL,                    -- ISO-8601 UTC
     status      TEXT NOT NULL DEFAULT 'raw',      -- raw|vetted|quarantined
-    disposition TEXT NOT NULL DEFAULT 'pending'   -- pending|reported|expired
+    disposition TEXT NOT NULL DEFAULT 'pending',  -- pending|reported|expired|duplicate|low_impact
+    impact      INTEGER,                          -- triage 0-10, NULL = untriaged
+    cve_ids     TEXT NOT NULL DEFAULT '[]',       -- JSON list from triage
+    cluster     TEXT,                             -- triage story label
+    kind        TEXT,                             -- exploit-activity|cve|breach|research|advisory|noise
+    triage_json TEXT                              -- full triage verdict JSON
 );
 CREATE INDEX IF NOT EXISTS idx_items_report
     ON items (status, disposition, first_seen);
@@ -96,6 +101,33 @@ CREATE TABLE IF NOT EXISTS screen_verdicts (
 );
 CREATE INDEX IF NOT EXISTS idx_screen_verdicts_target
     ON screen_verdicts (target_table, target_key);
+
+CREATE TABLE IF NOT EXISTS stories (
+    fingerprint    TEXT PRIMARY KEY,  -- normalized cluster label + sorted CVE ids
+    headline       TEXT NOT NULL,
+    cve_ids        TEXT NOT NULL DEFAULT '[]',
+    first_reported TEXT NOT NULL,
+    last_updated   TEXT NOT NULL,
+    report_count   INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS cve_cache (
+    cve_id     TEXT PRIMARY KEY,
+    cvss       REAL,
+    vendor     TEXT NOT NULL DEFAULT '',
+    product    TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS locks (
+    name        TEXT PRIMARY KEY,
+    acquired_at TEXT NOT NULL
+);
 """
 
 # Tables whose rows pass through the screen; guards every dynamic table name.
@@ -133,6 +165,18 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     if "metrics" not in cols:
         with conn:
             conn.execute("ALTER TABLE candidates ADD COLUMN metrics TEXT")
+    item_cols = {r["name"] for r in conn.execute("PRAGMA table_info(items)")}
+    triage_cols = {
+        "impact": "INTEGER",
+        "cve_ids": "TEXT NOT NULL DEFAULT '[]'",
+        "cluster": "TEXT",
+        "kind": "TEXT",
+        "triage_json": "TEXT",
+    }
+    with conn:
+        for name, decl in triage_cols.items():
+            if name not in item_cols:
+                conn.execute(f"ALTER TABLE items ADD COLUMN {name} {decl}")
 
 
 # --- one-time migration from the JSON-state era ---------------------------
@@ -250,15 +294,14 @@ def _row_to_item(row: sqlite3.Row) -> Item:
     )
 
 
-def select_report_batch(
+def select_report_rows(
     conn: sqlite3.Connection,
     freshness_hours: int,
     now: datetime | None = None,
     expire: bool = True,
-) -> tuple[list[Item], list[str], int]:
-    """Vetted, still-pending items inside the freshness window, plus their
-    keys. Older pending items are marked expired in the same transaction
-    (skipped with `expire=False` for dry runs); returns the expired count."""
+) -> tuple[list[sqlite3.Row], int]:
+    """Vetted, pending rows in the freshness window (full rows, incl. triage
+    columns); expires older pending rows unless expire=False."""
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(hours=freshness_hours)).isoformat()
     expired = 0
@@ -277,6 +320,19 @@ def select_report_batch(
             " ORDER BY first_seen",
             (cutoff,),
         ).fetchall()
+    return rows, expired
+
+
+def select_report_batch(
+    conn: sqlite3.Connection,
+    freshness_hours: int,
+    now: datetime | None = None,
+    expire: bool = True,
+) -> tuple[list[Item], list[str], int]:
+    """Vetted, still-pending items inside the freshness window, plus their
+    keys. Older pending items are marked expired in the same transaction
+    (skipped with `expire=False` for dry runs); returns the expired count."""
+    rows, expired = select_report_rows(conn, freshness_hours, now, expire)
     return [_row_to_item(r) for r in rows], [r["key"] for r in rows], expired
 
 
@@ -303,6 +359,128 @@ def prune_items(conn: sqlite3.Connection, retention_days: int) -> int:
         return conn.execute(
             "DELETE FROM items WHERE first_seen < ?", (cutoff,)
         ).rowcount
+
+
+# --- triage ---------------------------------------------------------------
+
+def set_triage(
+    conn: sqlite3.Connection,
+    key: str,
+    impact: int,
+    cve_ids: list[str],
+    cluster: str,
+    kind: str,
+    triage_json: str,
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE items SET impact=?, cve_ids=?, cluster=?, kind=?, triage_json=?"
+            " WHERE key=?",
+            (impact, json.dumps(cve_ids), cluster, kind, triage_json, key),
+        )
+
+
+def untriaged_keys(conn: sqlite3.Connection, keys: list[str]) -> list[str]:
+    if not keys:
+        return []
+    marks = ",".join("?" * len(keys))
+    rows = conn.execute(
+        f"SELECT key FROM items WHERE key IN ({marks}) AND impact IS NULL"
+        " ORDER BY first_seen",
+        keys,
+    ).fetchall()
+    return [r["key"] for r in rows]
+
+
+def set_disposition(conn: sqlite3.Connection, keys: list[str], disposition: str) -> None:
+    with conn:
+        conn.executemany(
+            "UPDATE items SET disposition = ? WHERE key = ?",
+            [(disposition, k) for k in keys],
+        )
+
+
+# --- stories ---------------------------------------------------------------
+
+def story_index(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM stories ORDER BY last_updated DESC"
+    ).fetchall()
+
+
+def upsert_story(
+    conn: sqlite3.Connection, fingerprint: str, headline: str, cve_ids: list[str]
+) -> None:
+    now = _now_iso()
+    with conn:
+        conn.execute(
+            "INSERT INTO stories (fingerprint, headline, cve_ids, first_reported, last_updated)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(fingerprint) DO UPDATE SET"
+            "   last_updated = excluded.last_updated,"
+            "   report_count = report_count + 1",
+            (fingerprint, headline, json.dumps(cve_ids), now, now),
+        )
+
+
+def prune_stories(conn: sqlite3.Connection, retention_days: int) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    with conn:
+        return conn.execute(
+            "DELETE FROM stories WHERE last_updated < ?", (cutoff,)
+        ).rowcount
+
+
+# --- kv --------------------------------------------------------------------
+
+def kv_get(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def kv_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+# --- cve cache -------------------------------------------------------------
+
+def cve_cache_get(conn: sqlite3.Connection, cve_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM cve_cache WHERE cve_id = ?", (cve_id,)
+    ).fetchone()
+
+
+def cve_cache_put(
+    conn: sqlite3.Connection,
+    cve_id: str,
+    cvss: float | None,
+    vendor: str,
+    product: str,
+) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO cve_cache (cve_id, cvss, vendor, product, fetched_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (cve_id, cvss, vendor, product, _now_iso()),
+        )
+
+
+# --- source noise ----------------------------------------------------------
+
+def source_noise_rates(conn: sqlite3.Connection, days: int = 7) -> list[sqlite3.Row]:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    return conn.execute(
+        "SELECT source, COUNT(*) AS total,"
+        "       SUM(CASE WHEN kind = 'noise' THEN 1 ELSE 0 END) AS noise"
+        " FROM items WHERE status = 'vetted' AND first_seen >= ? AND kind IS NOT NULL"
+        " GROUP BY source",
+        (cutoff,),
+    ).fetchall()
 
 
 # status promotion is the screen's exclusive write path (see module docstring)

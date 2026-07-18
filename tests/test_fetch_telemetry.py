@@ -31,3 +31,14 @@ def test_health_table_shows_quarantine(conn, monkeypatch):
     table = fetch.health_table([], config, summary)
     assert "1 quarantined" in table
     assert "Q " in table  # per-item detail line
+
+
+def test_health_table_flags_noisy_source():
+    from cybersauce.models import Source
+
+    sources = [Source(name="BadFeed", type="rss", url="https://bad.test/feed")]
+    summary = fetch.FetchSummary()
+    table = fetch.health_table(
+        sources, make_config(), summary, noise_rates={"BadFeed": (12, 6)}
+    )
+    assert "NOISY" in table and "50%" in table

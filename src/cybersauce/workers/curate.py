@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from cybersauce import fetchers, screen, store
+from cybersauce import fetchers, runlock, screen, store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.curation import evaluate, verdict as verdict_mod
 from cybersauce.models import Config, Item, Source
@@ -74,6 +74,21 @@ def _post_dict(row_or_item) -> dict:
 
 
 def run(
+    sources: list[Source],
+    config: Config,
+    conn: sqlite3.Connection,
+    dry_run: bool = False,
+) -> int:
+    if not runlock.acquire(conn, "curate"):
+        print("another curate run in progress; exiting")
+        return EXIT_OK
+    try:
+        return _run_locked(sources, config, conn, dry_run)
+    finally:
+        runlock.release(conn, "curate")
+
+
+def _run_locked(
     sources: list[Source],
     config: Config,
     conn: sqlite3.Connection,

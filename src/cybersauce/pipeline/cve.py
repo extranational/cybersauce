@@ -1,0 +1,145 @@
+"""CVE enrichment: NVD CVSS/vendor lookup (cached, capped) and the digest's
+CVE roundup section (built deterministically in code, not by the LLM)."""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+import httpx
+
+from cybersauce import store
+from cybersauce.models import Config
+
+NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+
+@dataclass
+class CveInfo:
+    cve_id: str
+    cvss: float | None
+    vendor: str
+    product: str
+    kev: bool = False
+    link: str = ""
+
+
+def _parse_nvd(cve_id: str, body: dict) -> CveInfo:
+    vulns = body.get("vulnerabilities") or []
+    cve_obj = (vulns[0].get("cve") or {}) if vulns else {}
+    metrics = cve_obj.get("metrics") or {}
+    cvss = None
+    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        entries = metrics.get(key) or []
+        if entries:
+            cvss = entries[0].get("cvssData", {}).get("baseScore")
+            break
+    vendor = product = ""
+    for conf in cve_obj.get("configurations") or []:
+        for node in conf.get("nodes") or []:
+            for match in node.get("cpeMatch") or []:
+                parts = (match.get("criteria") or "").split(":")
+                if len(parts) > 4:
+                    vendor, product = parts[3].title(), parts[4].replace("_", " ").title()
+                    break
+            if vendor:
+                break
+        if vendor:
+            break
+    return CveInfo(cve_id=cve_id, cvss=cvss, vendor=vendor, product=product)
+
+
+def lookup(
+    conn: sqlite3.Connection,
+    cve_ids: list[str],
+    config: Config,
+    client: httpx.Client,
+) -> dict[str, CveInfo]:
+    """Cache-first CVSS/vendor lookup; at most nvd_max_per_run API calls;
+    failures are skipped (a missing score renders as '—')."""
+    out: dict[str, CveInfo] = {}
+    budget = int(config.enrichment.get("nvd_max_per_run", 10))
+    enabled = bool(config.enrichment.get("nvd_enabled", True))
+    for cve_id in dict.fromkeys(cve_ids):  # dedupe, keep order
+        cached = store.cve_cache_get(conn, cve_id)
+        if cached is not None:
+            out[cve_id] = CveInfo(cve_id=cve_id, cvss=cached["cvss"],
+                                  vendor=cached["vendor"], product=cached["product"])
+            continue
+        if not enabled or budget <= 0:
+            continue
+        budget -= 1
+        try:
+            resp = client.get(NVD_URL, params={"cveId": cve_id}, timeout=10)
+            resp.raise_for_status()
+            info = _parse_nvd(cve_id, resp.json())
+        except Exception:
+            continue  # NVD is best-effort; never blocks the digest
+        store.cve_cache_put(conn, cve_id, info.cvss, info.vendor, info.product)
+        out[cve_id] = info
+    return out
+
+
+def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> list[CveInfo]:
+    entries: dict[str, CveInfo] = {}
+    for row in rows:
+        r = results.get(row["key"])
+        if r is None or r.kind != "cve":
+            continue
+        title = row["title"]
+        is_kev = title.startswith("KEV: ")
+        kev_vendor = kev_product = ""
+        if is_kev:
+            parts = title.split(" — ")
+            if len(parts) >= 2:
+                vp = parts[1].split(" ", 1)
+                kev_vendor = vp[0]
+                kev_product = vp[1] if len(vp) > 1 else ""
+        for cve_id in r.cve_ids:
+            known = cvss_map.get(cve_id)
+            entry = entries.setdefault(
+                cve_id,
+                CveInfo(
+                    cve_id=cve_id,
+                    cvss=known.cvss if known else None,
+                    vendor=(known.vendor if known and known.vendor else kev_vendor),
+                    product=(known.product if known and known.product else kev_product),
+                    link=row["link"],
+                ),
+            )
+            entry.kev = entry.kev or is_kev
+    return list(entries.values())
+
+
+def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
+    if not entries:
+        return ""
+    entries = sorted(entries, key=lambda e: -(e.cvss if e.cvss is not None else -1))
+    if len(entries) > rollup_threshold:
+        by_vendor: dict[str, list[CveInfo]] = {}
+        for e in entries:
+            by_vendor.setdefault(e.vendor or "Other", []).append(e)
+        lines = []
+        for vendor, group in sorted(
+            by_vendor.items(),
+            key=lambda kv: -max((e.cvss if e.cvss is not None else -1) for e in kv[1]),
+        ):
+            worst = max((e.cvss for e in group if e.cvss is not None), default=None)
+            kev_count = sum(1 for e in group if e.kev)
+            detail = f"worst {worst}" if worst is not None else "no scores"
+            if kev_count:
+                detail += f", {kev_count} in KEV"
+            lines.append(f"*{vendor}*: {len(group)} CVEs ({detail})")
+        return "\n".join(lines)
+    lines = []
+    for e in entries:
+        parts = [f"`{e.cve_id}`"]
+        if e.vendor or e.product:
+            parts.append(f"{e.vendor} {e.product}".strip())
+        parts.append(f"CVSS {e.cvss if e.cvss is not None else '—'}")
+        if e.link:
+            parts.append(f"<{e.link}|details>")
+        line = " — ".join(parts)
+        if e.kev:
+            line += " [KEV]"
+        lines.append(line)
+    return "\n".join(lines)

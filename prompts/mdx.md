@@ -31,6 +31,7 @@ BODY RULES (standard Markdown, converted from the Slack mrkdwn):
 - Each item becomes a list entry: `- [Title](url) — Source` followed by its summary sentences on the next line. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
 - Convert `*bold*` to `**bold**` and keep `_italic_` and `` `code` `` as-is.
 - Cover every section and item from the source report — do not drop or add stories.
+- Preserve the story blocks' Coverage / Original / via links exactly as given; never substitute or invent URLs.
 - No JSX, no raw HTML tags, no `import`/`export` lines, no autolinks like `<https://…>`.
 - Escape any literal `{`, `}` or `<` in prose as `\{`, `\}`, `\<` (MDX treats them as code).
 

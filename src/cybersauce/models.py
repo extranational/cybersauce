@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-SOURCE_TYPES = {"rss", "mastodon", "reddit", "nitter", "tenable_connect"}
+SOURCE_TYPES = {"rss", "mastodon", "reddit", "nitter", "tenable_connect", "kev"}
 
 # Platform kinds an Observation may carry. Twitter and bluesky candidates can
 # be accepted before a fetcher exists — they merge parked-disabled.
@@ -70,3 +70,9 @@ class Config:
     # Ingestion screening. {"enabled": True, "heuristics": {...},
     # "safeprompt": {...}} — see _DEFAULT_SCREEN in config.py.
     screen: dict = field(default_factory=dict)
+    # v0.3 triage/publishing/enrichment; see _DEFAULT_* in config.py.
+    triage: dict = field(default_factory=dict)
+    publishing: dict = field(default_factory=dict)
+    enrichment: dict = field(default_factory=dict)
+    paywalled_domains: list[str] = field(default_factory=list)
+    stories_retention_days: int = 7

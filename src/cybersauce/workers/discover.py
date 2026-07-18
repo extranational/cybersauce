@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 
-from cybersauce import fetchers, screen, store
+from cybersauce import fetchers, runlock, screen, store
 from cybersauce.discovery import ADAPTERS, DiscoveryContext, known_source_urls
 from cybersauce.models import Config, Observation, Source
 from cybersauce.state import load_json, save_json, state_path
@@ -52,6 +52,21 @@ async def _run_adapters(
 
 
 def run(
+    sources: list[Source],
+    config: Config,
+    conn: sqlite3.Connection,
+    dry_run: bool = False,
+) -> int:
+    if not runlock.acquire(conn, "discover"):
+        print("another discover run in progress; exiting")
+        return EXIT_OK
+    try:
+        return _run_locked(sources, config, conn, dry_run)
+    finally:
+        runlock.release(conn, "discover")
+
+
+def _run_locked(
     sources: list[Source],
     config: Config,
     conn: sqlite3.Connection,

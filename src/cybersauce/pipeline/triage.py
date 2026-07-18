@@ -1,0 +1,162 @@
+"""Triage: one cheap LLM pass scoring, clustering, and classifying pending
+items before any expensive enrichment. Selection judgments live HERE, not in
+the report prompt."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from cybersauce.models import Config
+from cybersauce.pipeline.synthesize import synthesize
+from cybersauce.report_context import build_envelope
+
+KINDS = {"exploit-activity", "cve", "breach", "research", "advisory", "noise"}
+CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}")
+
+SUMMARY_TRIM = 300
+_URL_TITLE_RE = re.compile(r"^https?://\S+$")
+
+
+@dataclass
+class TriageResult:
+    impact: int
+    cve_ids: list[str] = field(default_factory=list)
+    cluster: str = ""
+    kind: str = "research"
+    low_coverage: bool = False
+    duplicate_of: str | None = None
+    material_update: bool = False
+    update_reason: str = ""
+
+
+def sanitize_title(title: str, summary: str, link: str) -> str:
+    """Raw-URL or empty titles get a readable stand-in (spec §1)."""
+    title = title.strip()
+    if title and not _URL_TITLE_RE.match(title):
+        return title
+    first_sentence = summary.strip().split(". ")[0].strip()
+    if first_sentence:
+        return first_sentence if first_sentence.endswith(".") else first_sentence + "."
+    slug = link.rstrip("/").rsplit("/", 1)[-1]
+    return slug or title or "untitled item"
+
+
+def _default(row) -> TriageResult:
+    return TriageResult(impact=5, cluster=row["title"], kind="research")
+
+
+def _parse_entry(entry: dict, row) -> TriageResult:
+    result = _default(row)
+    try:
+        result.impact = max(0, min(10, int(entry.get("impact"))))
+    except (TypeError, ValueError):
+        return result  # unusable entry: keep every default
+    result.cve_ids = [c for c in entry.get("cve_ids", []) if isinstance(c, str) and CVE_RE.fullmatch(c)]
+    cluster = entry.get("cluster")
+    result.cluster = cluster.strip() if isinstance(cluster, str) and cluster.strip() else row["title"]
+    kind = entry.get("kind")
+    result.kind = kind if kind in KINDS else "research"
+    result.low_coverage = bool(entry.get("low_coverage", False))
+    dup = entry.get("duplicate_of")
+    result.duplicate_of = dup if isinstance(dup, str) and dup else None
+    result.material_update = bool(entry.get("material_update", False)) and result.duplicate_of is not None
+    reason = entry.get("update_reason", "")
+    result.update_reason = reason if isinstance(reason, str) else ""
+    return result
+
+
+def _strip_fences(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text
+
+
+@dataclass
+class Cluster:
+    label: str
+    impact: int
+    kind: str
+    cve_ids: list[str]
+    keys: list[str]
+    rows: list
+    low_coverage: bool = False
+    is_update: bool = False
+    update_reason: str = ""
+    is_duplicate: bool = False
+
+
+def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster]:
+    by_label: dict[str, Cluster] = {}
+    for row in rows:
+        r = results.get(row["key"])
+        if r is None:
+            continue
+        c = by_label.get(r.cluster)
+        if c is None:
+            c = Cluster(label=r.cluster, impact=r.impact, kind=r.kind,
+                        cve_ids=list(r.cve_ids), keys=[], rows=[])
+            by_label[r.cluster] = c
+        if r.impact > c.impact:
+            c.impact, c.kind = r.impact, r.kind
+        c.cve_ids = sorted(set(c.cve_ids) | set(r.cve_ids))
+        c.keys.append(row["key"])
+        c.rows.append(row)
+        c.low_coverage = c.low_coverage or r.low_coverage
+        if r.material_update:
+            c.is_update, c.update_reason = True, r.update_reason
+        if r.duplicate_of is not None:
+            c.is_duplicate = True
+    return sorted(by_label.values(), key=lambda c: -c.impact)
+
+
+def run_triage(
+    rows: list[sqlite3.Row], index_rows: list[sqlite3.Row], config: Config
+) -> dict[str, TriageResult]:
+    """Score every row; returns {item key: TriageResult}. Batch failures fall
+    back to defaults for that batch — triage never raises."""
+    template = (config.root / "prompts" / "triage.md").read_text(encoding="utf-8")
+    index_lines = "\n".join(
+        f"{r['fingerprint']} | {r['headline']} | {r['cve_ids']}" for r in index_rows
+    ) or "(none)"
+    batch_size = int(config.triage.get("batch_size", 50))
+    model = config.triage.get("model")
+    results: dict[str, TriageResult] = {}
+
+    for start in range(0, len(rows), batch_size):
+        batch = rows[start : start + batch_size]
+        payload = [
+            {
+                "id": f"i{start + i}",
+                "source": row["source"],
+                "title": row["title"],
+                "summary": (row["summary"] or "")[:SUMMARY_TRIM],
+            }
+            for i, row in enumerate(batch)
+        ]
+        envelope = build_envelope(
+            template,
+            {
+                "story_index": index_lines,
+                "items_json": json.dumps(payload, indent=2, ensure_ascii=False),
+            },
+            untrusted={"items_json"},
+        )
+        try:
+            raw = synthesize(envelope, config, model=model, max_tokens=4000)
+            parsed = json.loads(_strip_fences(raw))
+            if not isinstance(parsed, dict):
+                raise ValueError("triage output is not a JSON object")
+        except Exception as e:
+            print(f"triage: batch failed ({e}); defaulting {len(batch)} item(s)")
+            parsed = {}
+        for i, row in enumerate(batch):
+            entry = parsed.get(f"i{start + i}")
+            results[row["key"]] = (
+                _parse_entry(entry, row) if isinstance(entry, dict) else _default(row)
+            )
+    return results
