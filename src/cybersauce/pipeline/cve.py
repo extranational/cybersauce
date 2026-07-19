@@ -10,6 +10,7 @@ import httpx
 
 from cybersauce import store
 from cybersauce.models import Config
+from cybersauce.pipeline.render import escape_mrkdwn, safe_url
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
@@ -147,16 +148,20 @@ def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
             detail = f"worst {worst}" if worst is not None else "no scores"
             if kev_count:
                 detail += f", {kev_count} in KEV"
-            lines.append(f"*{vendor}*: {len(group)} CVEs ({detail})")
+            lines.append(f"*{escape_mrkdwn(vendor)}*: {len(group)} CVEs ({detail})")
         return "\n".join(lines)
     lines = []
     for e in entries:
-        parts = [f"<{e.link}|{e.cve_id}>" if e.link else f"`{e.cve_id}`"]
+        # e.link/title/vendor/product are feed-derived (untrusted): links get
+        # the http(s) allowlist (fall back to a bare code-formatted id), text
+        # gets mrkdwn-escaped so it can't inject tokens into the digest.
+        link = safe_url(e.link)
+        parts = [f"<{link}|{e.cve_id}>" if link else f"`{e.cve_id}`"]
         if e.vendor or e.product:
-            parts.append(f"{e.vendor} {e.product}".strip())
+            parts.append(escape_mrkdwn(f"{e.vendor} {e.product}".strip()))
         parts.append(f"CVSS {e.cvss if e.cvss is not None else '—'}")
         if e.title:
-            parts.append(e.title)
+            parts.append(escape_mrkdwn(" ".join(e.title.split())))
         line = " — ".join(parts)
         if e.kev:
             line += " [KEV]"

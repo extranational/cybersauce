@@ -160,6 +160,29 @@ def test_fabricated_body_url_rejected():
     )
 
 
+def test_body_non_http_link_rejected():
+    assert "http(s)" in errors_of(GOOD_MDX + "\n[click](javascript:alert(1))\n")
+
+
+def test_body_ftp_link_rejected():
+    assert "http(s)" in errors_of(GOOD_MDX + "\n[dl](ftp://example.com/x)\n")
+
+
+def test_top_story_scheme_lookalike_rejected():
+    # 'httpanything://...' passes a startswith('http') check; strict parse must not
+    assert "url" in errors_of(
+        swap('url: "https://example.com/cve-2026-1234"',
+             'url: "httpanything://example.com/x"')
+    )
+
+
+def test_top_story_javascript_url_rejected():
+    assert "url" in errors_of(
+        swap('url: "https://example.com/cve-2026-1234"',
+             'url: "javascript:alert(1)"')
+    )
+
+
 def test_trailing_slash_url_still_matches():
     check(swap(
         'url: "https://example.com/cve-2026-1234"',

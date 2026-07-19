@@ -82,6 +82,19 @@ def test_roundup_high_volume_rolls_up_by_vendor():
     assert text == "*Ivanti*: 16 CVEs (worst 6.5, 1 in KEV)"
 
 
+def test_roundup_sanitizes_untrusted_text_and_links():
+    entries = [
+        cve.CveInfo("CVE-2026-3333", 5.0, "Evil & Co", "Pwn <!channel>",
+                    link="javascript:alert(1)",
+                    title="Bad <https://evil.test|x> title"),
+    ]
+    text = cve.build_roundup(entries)
+    assert "javascript:" not in text
+    assert "`CVE-2026-3333`" in text
+    assert "Evil &amp; Co Pwn &lt;!channel&gt;" in text
+    assert "Bad &lt;https://evil.test|x&gt; title" in text
+
+
 def test_entries_from_items_kev_title_parsing():
     from cybersauce.pipeline.triage import TriageResult
     row = {"key": "k1", "title": "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",

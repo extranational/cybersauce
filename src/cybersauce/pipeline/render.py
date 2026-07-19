@@ -30,6 +30,61 @@ SECTION_FOR_KIND = {
 }
 
 
+def escape_mrkdwn(text: str) -> str:
+    """Escape Slack mrkdwn control chars in untrusted-derived text so feed
+    content can't inject links (<url|label>), mentions (<!channel>), or other
+    special tokens into the digest. '&' first so escaping doesn't double up."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _one_line(text: str) -> str:
+    """Collapse all whitespace (incl. newlines) so untrusted text can't
+    inject extra digest lines (fake section headers, fake story blocks)."""
+    return " ".join(text.split())
+
+
+def _http_url_ok(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def safe_url(url: str | None) -> str | None:
+    """The URL if it's a well-formed absolute http(s) link, else None.
+    Whitespace and mrkdwn structural chars (<>|) disqualify it — they would
+    break out of the <url|label> token it is about to be placed in."""
+    if not url:
+        return None
+    url = url.strip()
+    if any(c.isspace() for c in url) or any(c in url for c in "<>|"):
+        return None
+    return url if _http_url_ok(url) else None
+
+
+# Every mrkdwn link token in the assembled report. Legit tokens are built by
+# this module and cve.py as <url|label>, and untrusted text has its angle
+# brackets escaped upstream — so a token that isn't a clean http(s) link is
+# an LLM slip or an injection (<!channel>, <javascript:...|x>).
+_REPORT_LINK_RE = re.compile(r"<([^<>\s|]+)(?:\|([^<>]*))?>")
+
+
+def sanitize_links(report: str) -> str:
+    """Final deterministic gate on the assembled report (which passed through
+    the assembly LLM): keep <http(s) URL> and <http(s) URL|label> tokens,
+    replace anything else with its escaped label text, or drop it when there
+    is no label. Never raises — a bad token is neutralized, not fatal."""
+
+    def _sub(m: re.Match) -> str:
+        url, label = m.group(1), m.group(2)
+        if _http_url_ok(url):
+            return m.group(0)
+        return escape_mrkdwn(label) if label else ""
+
+    return _REPORT_LINK_RE.sub(_sub, report)
+
+
 def section_tag(kind: str, low_coverage: bool) -> str:
     if low_coverage:
         return "[section: UNDER-REPORTED]"
@@ -76,21 +131,25 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
     if enrichment is not None:
         headline = enrichment.headline
         body = [enrichment.tldr, *(f"• {b}" for b in enrichment.bullets)]
-        coverage = enrichment.best_coverage_url or row["link"]
-        original = enrichment.original_source_url
+        coverage = safe_url(enrichment.best_coverage_url) or safe_url(row["link"])
+        original = safe_url(enrichment.original_source_url)
     else:
         headline = sanitize_title(row["title"], row["summary"] or "", row["link"])
         body = [(row["summary"] or "")[:SUMMARY_TRIM]]
-        coverage = row["link"]
+        coverage = safe_url(row["link"])
         original = None
 
     cves = " ".join(f"`{c}`" for c in cluster.cve_ids)
     prefix = "↑ UPDATE | " if cluster.is_update else ""
+    headline = escape_mrkdwn(_one_line(headline))
     line1 = f"{prefix}{tier_emoji(cluster.impact)} {cluster.impact} | *{headline}*"
     if cves:
         line1 += f" {cves}"
 
-    links = [f"📎 <{coverage}|Coverage: {_host(coverage)}>"]
+    body = [escape_mrkdwn(_one_line(b)) for b in body]
+    links = []
+    if coverage:
+        links.append(f"📎 <{coverage}|Coverage: {_host(coverage)}>")
     if original:
         links.append(f"📄 <{original}|Original: {_host(original)}>")
     links.append(via_line(cluster))
@@ -100,7 +159,10 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
 def one_liner(cluster: Cluster) -> str:
     row = _best_row(cluster)
     cve = f" `{cluster.cve_ids[0]}`" if cluster.cve_ids else ""
-    return f"• *{cluster.label}* ({cluster.impact}){cve} — <{row['link']}|{row['source']}>"
+    label = escape_mrkdwn(_one_line(cluster.label))
+    link = safe_url(row["link"])
+    via = f"<{link}|{row['source']}>" if link else row["source"]
+    return f"• *{label}* ({cluster.impact}){cve} — {via}"
 
 
 def strip_placeholder_sections(report: str) -> str:

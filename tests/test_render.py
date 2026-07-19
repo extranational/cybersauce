@@ -107,3 +107,83 @@ def test_section_tag_mapping():
     assert section_tag("breach", False) == "[section: BREACHES & INCIDENTS]"
     assert section_tag("research", True) == "[section: UNDER-REPORTED]"
     assert section_tag("advisory", False) == "[section: ADVISORIES]"
+
+
+# --- untrusted-content sanitization: mrkdwn escaping + http(s) allowlist ----
+
+def test_escape_mrkdwn():
+    from cybersauce.pipeline.render import escape_mrkdwn
+    assert escape_mrkdwn("a < b & c > d") == "a &lt; b &amp; c &gt; d"
+    assert escape_mrkdwn("<!channel>") == "&lt;!channel&gt;"
+
+
+def test_safe_url():
+    from cybersauce.pipeline.render import safe_url
+    assert safe_url("https://a.test/x") == "https://a.test/x"
+    assert safe_url("http://a.test") == "http://a.test"
+    for bad in (None, "", "  ", "javascript:alert(1)", "data:text/html,x",
+                "ftp://a.test/x", "notaurl", "//a.test/x", "httpanything://a.test",
+                "https://a.test/x y", "https://a.test/x|y", "https://a.test/<x>"):
+        assert safe_url(bad) is None, bad
+
+
+def test_story_block_escapes_untrusted_text():
+    row = {"key": "k1",
+           "title": "RCE in Thing <!channel> <https://evil.test|patch>",
+           "link": "https://corp.test/story",
+           "summary": "line one\nline two & more",
+           "raw_html": "", "source": "Feed"}
+    block = story_block(_cluster(rows=[row], keys=["k1"]), None)
+    assert "<!channel>" not in block
+    assert "&lt;!channel&gt;" in block
+    assert "&lt;https://evil.test|patch&gt;" in block
+    lines = block.split("\n")
+    # summary newlines collapse into a single body line
+    assert lines[1] == "line one line two &amp; more"
+    assert "<https://corp.test/story|Coverage: corp.test>" in block
+
+
+def test_story_block_drops_non_http_links():
+    row = {"key": "k1", "title": "t", "link": "javascript:alert(1)",
+           "summary": "s", "raw_html": "", "source": "Feed"}
+    block = story_block(_cluster(rows=[row], keys=["k1"]), None)
+    assert "Coverage:" not in block
+    assert "javascript:" not in block
+    assert "👁 via Feed" in block
+
+
+def test_story_block_enriched_bad_urls_fall_back_or_drop():
+    e = Enrichment(headline="h", tldr="s", bullets=[],
+                   best_coverage_url="data:text/html,<script>alert(1)</script>",
+                   original_source_url="javascript:x")
+    block = story_block(_cluster(), e)
+    assert "<https://corp.test/story|Coverage: corp.test>" in block
+    assert "Original:" not in block
+    assert "javascript:" not in block and "data:text" not in block
+
+
+def test_one_liner_escapes_label_and_drops_bad_link():
+    row = {"key": "k1", "title": "t", "link": "javascript:x",
+           "summary": "s", "raw_html": "", "source": "Feed"}
+    line = one_liner(_cluster(rows=[row], keys=["k1"], impact=5, label="evil <!here>"))
+    assert "<!here>" not in line
+    assert "&lt;!here&gt;" in line
+    assert line.endswith("— Feed")
+
+
+def test_sanitize_links_keeps_legit_links():
+    from cybersauce.pipeline.render import sanitize_links
+    text = ("🔥 9 | *Headline*\n"
+            "📎 <https://a.test/x|Coverage: a.test> · 👁 via Feed\n"
+            "bare autolink <https://b.test/y> and `code`")
+    assert sanitize_links(text) == text
+
+
+def test_sanitize_links_neutralizes_injected_tokens():
+    from cybersauce.pipeline.render import sanitize_links
+    assert sanitize_links("ping <!channel> now") == "ping  now"
+    assert sanitize_links("<@U123ABC>") == ""
+    assert sanitize_links("<javascript:alert(1)|click here>") == "click here"
+    assert sanitize_links("<ftp://a.test/x|dl>") == "dl"
+    # already-escaped text has no angle brackets to match — untouched
+    assert sanitize_links("&lt;!channel&gt;") == "&lt;!channel&gt;"

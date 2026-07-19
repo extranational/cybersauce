@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -41,7 +42,22 @@ _UNESCAPED_BRACE_RE = re.compile(r"(?<!\\)[{}]")
 # Any unescaped '<' breaks the MDX parser, not just '<'+tag: version
 # comparisons like '<= 2.10.4' or '< 2.6.0' fail too. Escape as '\<'.
 _UNESCAPED_LT_RE = re.compile(r"(?<!\\)<")
-_BODY_LINK_RE = re.compile(r"\]\((https?://[^)\s]+)\)")
+# Every markdown link target, any scheme — non-http(s) schemes (javascript:,
+# data:) must be rejected, not just overlooked.
+_ALL_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
+
+
+def _is_http_url(url) -> bool:
+    """Strict http(s) allowlist: absolute URL with a real http/https scheme
+    and a host. Rejects javascript:/data:/relative URLs and scheme-lookalikes
+    like 'httpanything://' that a startswith('http') check would wave through."""
+    if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 class MdxValidationError(Exception):
@@ -210,7 +226,7 @@ def _check_top_stories(stories, source_report: str) -> list[str]:
             violations.append(f"{where} summary must be plain text (no markdown/links)")
         if "url" in entry:
             url = entry["url"]
-            if not isinstance(url, str) or not url.startswith("http"):
+            if not _is_http_url(url):
                 violations.append(f"{where} url must be an http(s) URL")
             elif not _url_in_report(url, source_report):
                 violations.append(
@@ -232,8 +248,10 @@ def _check_body(body: str, source_report: str) -> list[str]:
         violations.append("body contains an unescaped '<' (escape as '\\<'; covers tags, autolinks, and version comparisons like '<= 2.10.4')")
     if _UNESCAPED_BRACE_RE.search(body):
         violations.append("body contains an unescaped brace ('{' or '}' must be escaped in MDX)")
-    for url in _BODY_LINK_RE.findall(body):
-        if not _url_in_report(url, source_report):
+    for url in _ALL_LINK_RE.findall(body):
+        if not _is_http_url(url):
+            violations.append(f"body link {url!r} is not an http(s) URL")
+        elif not _url_in_report(url, source_report):
             violations.append(
                 f"body link {url!r} does not appear in the source report (possible fabrication)"
             )

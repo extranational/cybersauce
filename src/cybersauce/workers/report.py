@@ -163,8 +163,14 @@ def _run_locked(
         untrusted={"story_blocks", "roundup_lines", "cve_roundup"},
     )
     try:
-        report = render.strip_placeholder_sections(
-            render.strip_section_tags(clean_report(synthesize(prompt, config)))
+        # sanitize_links is the last deterministic gate: the blocks were
+        # escaped at render time, but the assembly LLM sits between render
+        # and Slack, so re-verify every link token in its output before the
+        # report reaches Slack or feeds the MDX digest.
+        report = render.sanitize_links(
+            render.strip_placeholder_sections(
+                render.strip_section_tags(clean_report(synthesize(prompt, config)))
+            )
         )
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
