@@ -3,7 +3,8 @@
 #
 # Entry shape:
 #   - name: Unique Display Name     (required)
-#     type: rss | mastodon | reddit | nitter | tenable_connect   (default rss)
+#     type: rss | mastodon | reddit | nitter | tenable_connect | kev | infratrust
+#                                   (default rss)
 #     url: https://...              (rss: feed URL; mastodon: profile URL)
 #     enabled: true                 (default true)
 #     handle: SomeHandle            (nitter only)
@@ -118,6 +119,14 @@ sources:
     type: tenable_connect
     url: https://connect.tenable.com/category/news-you-need/discussions/vulnerability-watch
     enabled: false
+
+  # SPA with no feed; url is the site root and the fetcher appends /api/advisories.
+  # lookback_days widens this source's window past the global lookback_hours:
+  # advisories are dated by the vendor, so backfilled ones land "in the past".
+  - name: InfraTrust Advisories
+    type: infratrust
+    url: https://infra-trust.org
+    lookback_days: 7
 
   # ── Mastodon (fetched as {profile}.rss) ────────────────────────────────────
   - name: "@briankrebs@infosec.exchange"

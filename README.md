@@ -1,6 +1,6 @@
 # CyberSauce
 
-Self-tuning cybersecurity intel engine. Fetches ~80 sources (RSS, Mastodon, Reddit, X-via-Nitter, Tenable Connect), synthesizes an hourly Slack digest with an LLM (OpenRouter), discovers candidate sources from article links and inbox drops, curates them with per-candidate LLM verdicts — and never enables a source without a human confirming. Run-once-and-exit subcommands, designed to be cron-driven.
+Self-tuning cybersecurity intel engine. Fetches ~80 sources (RSS, Mastodon, Reddit, X-via-Nitter, Tenable Connect, InfraTrust), synthesizes an hourly Slack digest with an LLM (OpenRouter), discovers candidate sources from article links and inbox drops, curates them with per-candidate LLM verdicts — and never enables a source without a human confirming. Run-once-and-exit subcommands, designed to be cron-driven.
 
 Ported from a Manus agent pipeline; the original export lives in `reference/manus-export/` for archaeology only.
 
@@ -100,9 +100,17 @@ Append to `sources.yaml`:
   - name: CISA KEV
     type: kev
     url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+  - name: InfraTrust Advisories
+    type: infratrust
+    url: https://infra-trust.org          # site root; fetcher appends /api/advisories
+    lookback_days: 7                      # optional; overrides global lookback_hours
 ```
 
 The `kev` type diffs the CISA Known Exploited Vulnerabilities catalog against a cursor (`state/scratch/kev.json`): the first run baselines silently, later runs emit one item per new KEV entry.
+
+The `infratrust` type reads hardware/firmware vendor advisories from infra-trust.org's JSON API (the site itself is a feedless SPA). Items link to the vendor's own advisory and carry CVSS severity, CVE count, EPSS, and KEV status in the summary.
+
+Its `published` field is the vendor's advisory date, not an ingest timestamp, so a short global `lookback_hours` would never see an advisory that InfraTrust backfills days after the fact. `lookback_days:` widens the window for this source alone (7 in the shipped config); re-fetching the same days each run is free, since items dedupe on `item_key`. The value must be a positive integer — a null or malformed one errors the source in the health table rather than silently falling back.
 
 X/Nitter sources are additionally gated by `nitter_enabled` in `config.yaml` (off by default — public Nitter instances are unreliable; flip it on once rotation proves out).
 

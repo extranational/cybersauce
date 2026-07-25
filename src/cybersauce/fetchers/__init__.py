@@ -86,4 +86,12 @@ async def fetch_all(
 
 
 # Import for side effect: each module registers itself in FETCHERS.
-from cybersauce.fetchers import kev, mastodon, nitter, reddit, rss, tenable_connect  # noqa: E402,F401
+from cybersauce.fetchers import (  # noqa: E402,F401
+    infratrust,
+    kev,
+    mastodon,
+    nitter,
+    reddit,
+    rss,
+    tenable_connect,
+)

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-SOURCE_TYPES = {"rss", "mastodon", "reddit", "nitter", "tenable_connect", "kev"}
+SOURCE_TYPES = {"rss", "mastodon", "reddit", "nitter", "tenable_connect", "kev", "infratrust"}
 
 # Platform kinds an Observation may carry. Twitter and bluesky candidates can
 # be accepted before a fetcher exists — they merge parked-disabled.

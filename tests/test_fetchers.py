@@ -1,4 +1,5 @@
-from datetime import timezone
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -25,7 +26,15 @@ def serve_fixture(name: str, requests: list | None = None):
 
 
 def test_registry_has_all_types():
-    assert set(FETCHERS) == {"rss", "mastodon", "reddit", "nitter", "tenable_connect", "kev"}
+    assert set(FETCHERS) == {
+        "rss",
+        "mastodon",
+        "reddit",
+        "nitter",
+        "tenable_connect",
+        "kev",
+        "infratrust",
+    }
 
 
 async def test_rss_parses_real_feed():
@@ -146,6 +155,167 @@ async def test_tenable_connect_flow():
     assert items[0].summary.startswith("A critical remote code execution flaw")
     assert "<" not in items[0].summary
     assert len(requests) == 2
+
+
+def _infratrust_source(**extra) -> Source:
+    return Source(
+        name="InfraTrust Advisories",
+        type="infratrust",
+        url="https://infra-trust.org",
+        extra=extra,
+    )
+
+
+def _advisory(number: str, days_ago: int) -> dict:
+    """A row dated relative to now, so window tests don't rot over time."""
+    published = (datetime.now(timezone.utc) - timedelta(days=days_ago)).date().isoformat()
+    return {
+        "vendor_id": "dell",
+        "advisory_number": number,
+        "title": f"Advisory {number}",
+        "advisory_url": f"https://www.dell.com/support/kbdoc/{number}",
+        "vendor_severity": None,
+        "cvss_severity": "High",
+        "max_cvss": 8.0,
+        "epss": None,
+        "cve_count": 1,
+        "published": published,
+        "last_modified": published,
+        "exploited_in": None,
+    }
+
+
+def serve_advisories(rows: list[dict], requests: list | None = None):
+    body = json.dumps(rows).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        return httpx.Response(200, content=body)
+
+    return handler
+
+
+async def test_infratrust_without_override_uses_config_lookback_hours():
+    """Baseline for the override tests: a 6h window can't reach a 3-day-old
+    advisory, which is exactly the backfill gap lookback_days closes."""
+    async with make_client(serve_advisories([_advisory("RECENT", 3)])) as client:
+        items = await FETCHERS["infratrust"](
+            _infratrust_source(), make_config(lookback_hours=6), client
+        )
+    assert items == []
+
+
+async def test_infratrust_lookback_days_widens_the_window():
+    rows = [_advisory("RECENT", 3), _advisory("STALE", 30)]
+    async with make_client(serve_advisories(rows)) as client:
+        items = await FETCHERS["infratrust"](
+            _infratrust_source(lookback_days=7), make_config(lookback_hours=6), client
+        )
+    assert [i.title for i in items] == ["Advisory RECENT"]
+
+
+async def test_infratrust_lookback_days_overrides_config_in_the_query():
+    requests: list = []
+    async with make_client(serve_advisories([], requests)) as client:
+        await FETCHERS["infratrust"](
+            _infratrust_source(lookback_days=7), make_config(lookback_hours=6), client
+        )
+    expected_from = (datetime.now(timezone.utc) - timedelta(days=7)).date().isoformat()
+    assert dict(requests[0].url.params)["published_from"] == expected_from
+
+
+@pytest.mark.parametrize("bad", ["seven", 0, -1, 1.5, None])
+async def test_infratrust_rejects_invalid_lookback_days(bad):
+    """A typo'd override must fail loudly — Source.extra is unvalidated YAML,
+    and silently falling back would quietly reopen the backfill gap."""
+    src = Source(
+        name="InfraTrust Advisories",
+        type="infratrust",
+        url="https://infra-trust.org",
+        extra={"lookback_days": bad},
+    )
+    async with make_client(serve_advisories([])) as client:
+        with pytest.raises(ValueError, match="lookback_days must be a positive integer"):
+            await FETCHERS["infratrust"](src, make_config(), client)
+
+
+async def test_infratrust_queries_advisories_with_lookback_window():
+    requests: list = []
+    async with make_client(serve_fixture("infratrust_advisories.json", requests)) as client:
+        await FETCHERS["infratrust"](_infratrust_source(), make_config(lookback_hours=72), client)
+    url = requests[0].url
+    assert url.host == "infra-trust.org" and url.path == "/api/advisories"
+    # published_from is date-granular: the API has no hour precision.
+    expected_from = (datetime.now(timezone.utc) - timedelta(hours=72)).date().isoformat()
+    assert dict(url.params) == {
+        "published_from": expected_from,
+        "sort_by": "published",
+        "order": "desc",
+        "limit": "200",  # API rejects anything above 200
+    }
+    assert requests[0].headers["User-Agent"] == fetchers.UA
+
+
+async def test_infratrust_maps_advisory_fields():
+    async with make_client(serve_fixture("infratrust_advisories.json")) as client:
+        items = await FETCHERS["infratrust"](_infratrust_source(), make_config(), client)
+    by_title = {i.title: i for i in items}
+    sonicwall = by_title["SonicWall SMA1000 Series Appliances Affected By Multiple Vulnerabilities"]
+    assert sonicwall.source == "InfraTrust Advisories"
+    # Links point at the vendor's own advisory, not an infra-trust detail page.
+    assert sonicwall.link == "https://psirt.global.sonicwall.com/vuln-detail/SNWLID-2026-0008"
+    assert sonicwall.published == datetime(2026, 7, 14, tzinfo=timezone.utc)
+    assert "SNWLID-2026-0008" in sonicwall.summary
+    assert "Critical" in sonicwall.summary and "10.0" in sonicwall.summary
+    assert "2 CVEs" in sonicwall.summary
+    assert "KEV" in sonicwall.summary
+    assert sonicwall.raw_html == ""  # JSON API, no markup to screen
+
+
+async def test_infratrust_summary_omits_null_metrics():
+    async with make_client(serve_fixture("infratrust_advisories.json")) as client:
+        items = await FETCHERS["infratrust"](_infratrust_source(), make_config(), client)
+    extreme = next(i for i in items if i.summary.startswith("Extreme Networks"))
+    assert "8.7" in extreme.summary and "1 CVE" in extreme.summary
+    assert "EPSS" not in extreme.summary  # epss was null
+    assert "exploited" not in extreme.summary.lower()  # exploited_in was null
+    assert "None" not in extreme.summary
+
+
+async def test_infratrust_drops_advisories_older_than_lookback():
+    """Cutoff compares dates, not instants — an advisory published today must
+    survive a 3h lookback despite parsing to midnight UTC."""
+    three_years = 24 * 365 * 3
+    async with make_client(serve_fixture("infratrust_advisories.json")) as client:
+        items = await FETCHERS["infratrust"](
+            _infratrust_source(), make_config(lookback_hours=three_years), client
+        )
+    numbers = [i.summary.split()[0] for i in items]
+    assert "PAN-SA-2020-0001" not in " ".join(i.summary for i in items)
+    assert len(items) == 3 and numbers  # two 2026 advisories + the undated one
+
+
+async def test_infratrust_keeps_undated_advisories():
+    async with make_client(serve_fixture("infratrust_advisories.json")) as client:
+        items = await FETCHERS["infratrust"](
+            _infratrust_source(), make_config(lookback_hours=72), client
+        )
+    assert [i.published for i in items] == [None]
+
+
+async def test_infratrust_http_error_raises():
+    async with make_client(lambda r: httpx.Response(500)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await FETCHERS["infratrust"](_infratrust_source(), make_config(), client)
+
+
+async def test_infratrust_unexpected_payload_raises():
+    """A 200 that isn't the advisory list must surface as a source error, not
+    an empty-but-healthy fetch."""
+    async with make_client(lambda r: httpx.Response(200, json={"detail": "nope"})) as client:
+        with pytest.raises(ValueError, match="expected a list of advisories"):
+            await FETCHERS["infratrust"](_infratrust_source(), make_config(), client)
 
 
 async def test_fetch_all_collects_errors_and_skips():

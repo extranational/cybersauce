@@ -1,0 +1,58 @@
+[
+  {
+    "vendor_id": "extreme_networks",
+    "advisory_number": "SA-2026-087",
+    "title": "SA-2026-087 - ExtremeXOS Debug-Mode Privilege Escalation via Weak PRNG (CVE-2026-8169)",
+    "advisory_url": "https://community.extremenetworks.com/t5/security-advisories-formerly/sa-2026-087-extremexos-debug-mode-privilege-escalation-via-weak/ba-p/122155",
+    "vendor_severity": null,
+    "cvss_severity": "High",
+    "max_cvss": 8.7,
+    "epss": null,
+    "cve_count": 1,
+    "published": "2026-07-20",
+    "last_modified": "2026-07-20",
+    "exploited_in": null
+  },
+  {
+    "vendor_id": "sonicwall",
+    "advisory_number": "SNWLID-2026-0008",
+    "title": "SonicWall SMA1000 Series Appliances Affected By Multiple Vulnerabilities",
+    "advisory_url": "https://psirt.global.sonicwall.com/vuln-detail/SNWLID-2026-0008",
+    "vendor_severity": "Critical",
+    "cvss_severity": "Critical",
+    "max_cvss": 10.0,
+    "epss": 0.01486,
+    "cve_count": 2,
+    "published": "2026-07-14",
+    "last_modified": "2026-07-14",
+    "exploited_in": "KEV"
+  },
+  {
+    "vendor_id": "palo_alto",
+    "advisory_number": "PAN-SA-2020-0001",
+    "title": "Informational: Ancient advisory that must age out of the lookback window",
+    "advisory_url": "https://security.paloaltonetworks.com/PAN-SA-2020-0001",
+    "vendor_severity": "Informational",
+    "cvss_severity": "Low",
+    "max_cvss": 2.1,
+    "epss": 0.00012,
+    "cve_count": 1,
+    "published": "2020-01-15",
+    "last_modified": "2020-01-15",
+    "exploited_in": null
+  },
+  {
+    "vendor_id": "f5",
+    "advisory_number": "K000149999",
+    "title": "Undated advisory passes through; the items table prevents repeats",
+    "advisory_url": "https://my.f5.com/manage/s/article/K000149999",
+    "vendor_severity": null,
+    "cvss_severity": null,
+    "max_cvss": null,
+    "epss": null,
+    "cve_count": 0,
+    "published": null,
+    "last_modified": null,
+    "exploited_in": null
+  }
+]
