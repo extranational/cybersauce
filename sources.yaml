@@ -4,8 +4,9 @@
 # Entry shape:
 #   - name: Unique Display Name     (required)
 #     type: rss | mastodon | reddit | nitter | tenable_connect | kev | infratrust
-#                                   (default rss)
-#     url: https://...              (rss: feed URL; mastodon: profile URL)
+#           | wordpress             (default rss)
+#     url: https://...              (rss: feed URL; mastodon: profile URL;
+#                                    wordpress: site root)
 #     enabled: true                 (default true)
 #     handle: SomeHandle            (nitter only)
 #     subreddit: netsec             (reddit only)
@@ -119,6 +120,13 @@ sources:
     type: tenable_connect
     url: https://connect.tenable.com/category/news-you-need/discussions/vulnerability-watch
     enabled: false
+
+  # url is the site root; the fetcher appends /wp-json/wp/v2/posts. Preferred
+  # over the site's /feed/ because the REST API takes a server-side date filter
+  # instead of capping at the latest N posts (this one publishes ~20 a day).
+  - name: Cyber Security News
+    type: wordpress
+    url: https://cybersecuritynews.com
 
   # SPA with no feed; url is the site root and the fetcher appends /api/advisories.
   # lookback_days widens this source's window past the global lookback_hours:

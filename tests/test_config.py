@@ -215,6 +215,7 @@ def test_repo_sources_yaml_loads(tmp_path):
         "nitter": 16,
         "kev": 1,
         "infratrust": 1,
+        "wordpress": 1,
     }
     assert all(not s.enabled for s in sources if s.type == "nitter")
     load_config(root)

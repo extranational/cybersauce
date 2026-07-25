@@ -104,6 +104,9 @@ Append to `sources.yaml`:
     type: infratrust
     url: https://infra-trust.org          # site root; fetcher appends /api/advisories
     lookback_days: 7                      # optional; overrides global lookback_hours
+  - name: Cyber Security News
+    type: wordpress
+    url: https://cybersecuritynews.com    # site root; fetcher appends /wp-json/wp/v2/posts
 ```
 
 The `kev` type diffs the CISA Known Exploited Vulnerabilities catalog against a cursor (`state/scratch/kev.json`): the first run baselines silently, later runs emit one item per new KEV entry.
@@ -111,6 +114,8 @@ The `kev` type diffs the CISA Known Exploited Vulnerabilities catalog against a 
 The `infratrust` type reads hardware/firmware vendor advisories from infra-trust.org's JSON API (the site itself is a feedless SPA). Items link to the vendor's own advisory and carry CVSS severity, CVE count, EPSS, and KEV status in the summary.
 
 Its `published` field is the vendor's advisory date, not an ingest timestamp, so a short global `lookback_hours` would never see an advisory that InfraTrust backfills days after the fact. `lookback_days:` widens the window for this source alone (7 in the shipped config); re-fetching the same days each run is free, since items dedupe on `item_key`. The value must be a positive integer — a null or malformed one errors the source in the health table rather than silently falling back.
+
+The `wordpress` type reads a WordPress site's public `/wp-json/wp/v2/posts` REST API instead of its RSS feed. Worth reaching for on any high-volume WordPress blog: RSS caps at the latest N posts regardless of window, while the REST API takes a server-side `after` filter, reports UTC in `date_gmt`, and trims the response to the five fields we map with `_fields`. `after` matches `post_date` in the *site's* timezone, so the server-side window is widened by the largest UTC offset that exists and the exact cut is made locally against `date_gmt`.
 
 X/Nitter sources are additionally gated by `nitter_enabled` in `config.yaml` (off by default — public Nitter instances are unreliable; flip it on once rotation proves out).
 

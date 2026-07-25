@@ -94,4 +94,5 @@ from cybersauce.fetchers import (  # noqa: E402,F401
     reddit,
     rss,
     tenable_connect,
+    wordpress,
 )

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from cybersauce import fetchers
-from cybersauce.fetchers import FETCHERS, fetch_all, reddit, rss
+from cybersauce.fetchers import FETCHERS, fetch_all, reddit, rss, wordpress
 from cybersauce.models import Source
 
 from conftest import make_client, make_config
@@ -34,6 +34,7 @@ def test_registry_has_all_types():
         "tenable_connect",
         "kev",
         "infratrust",
+        "wordpress",
     }
 
 
@@ -316,6 +317,98 @@ async def test_infratrust_unexpected_payload_raises():
     async with make_client(lambda r: httpx.Response(200, json={"detail": "nope"})) as client:
         with pytest.raises(ValueError, match="expected a list of advisories"):
             await FETCHERS["infratrust"](_infratrust_source(), make_config(), client)
+
+
+def _wordpress_source() -> Source:
+    return Source(
+        name="Cyber Security News",
+        type="wordpress",
+        url="https://cybersecuritynews.com",
+    )
+
+
+async def test_wordpress_queries_the_rest_endpoint():
+    requests: list = []
+    async with make_client(serve_fixture("wordpress_posts.json", requests)) as client:
+        await FETCHERS["wordpress"](_wordpress_source(), make_config(lookback_hours=6), client)
+    url = requests[0].url
+    assert url.host == "cybersecuritynews.com" and url.path == wordpress.REST_PATH
+    params = dict(url.params)
+    assert params["orderby"] == "date" and params["order"] == "desc"
+    assert params["per_page"] == str(wordpress.MAX_ENTRIES)
+    assert params["_fields"] == wordpress.FIELDS
+    assert requests[0].headers["User-Agent"] == fetchers.UA
+
+
+async def test_wordpress_widens_the_server_filter_for_site_timezone():
+    """`after` matches post_date in the site's own timezone while we cut on UTC
+    date_gmt, so the server filter must never be the tighter of the two."""
+    requests: list = []
+    async with make_client(serve_fixture("wordpress_posts.json", requests)) as client:
+        await FETCHERS["wordpress"](_wordpress_source(), make_config(lookback_hours=6), client)
+    after = datetime.fromisoformat(dict(requests[0].url.params)["after"])
+    assert after.tzinfo is None  # WP rejects an offset here
+    expected = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        hours=6 + wordpress.MAX_TZ_OFFSET_HOURS
+    )
+    assert abs((after - expected).total_seconds()) < 60
+
+
+async def test_wordpress_maps_post_fields():
+    async with make_client(serve_fixture("wordpress_posts.json")) as client:
+        items = await FETCHERS["wordpress"](_wordpress_source(), make_config(), client)
+    gitlab = next(i for i in items if i.title.startswith("GitLab"))
+    assert gitlab.source == "Cyber Security News"
+    assert gitlab.link == "https://cybersecuritynews.com/gitlab-vulnerabilities-enable-code-execution/"
+    assert gitlab.published == datetime(2026, 7, 25, 17, 20, 48, tzinfo=timezone.utc)
+    assert gitlab.summary.startswith("A newly disclosed exploit chain in GitLab")
+    assert "<" not in gitlab.summary  # HTML stripped
+    assert gitlab.raw_html.startswith("<p>")  # markup kept for the screen
+    assert all(len(i.summary) <= wordpress.SUMMARY_CHARS for i in items)
+
+
+async def test_wordpress_decodes_entities_in_rendered_fields():
+    """title/excerpt are HTML fragments even when they read as plain text."""
+    async with make_client(serve_fixture("wordpress_posts.json")) as client:
+        items = await FETCHERS["wordpress"](_wordpress_source(), make_config(), client)
+    ztna = next(i for i in items if "ZTNA" in i.title)
+    assert "&#8217;" not in ztna.summary and "aren’t" in ztna.summary
+    assert "[…]" in ztna.summary  # &hellip; decoded
+
+
+async def test_wordpress_drops_posts_older_than_lookback():
+    async with make_client(serve_fixture("wordpress_posts.json")) as client:
+        items = await FETCHERS["wordpress"](
+            _wordpress_source(), make_config(lookback_hours=24 * 365 * 3), client
+        )
+    assert "A Stale Post From 2020" not in [i.title for i in items]
+    assert len(items) == 4  # three 2026 posts + the undated one
+
+
+async def test_wordpress_keeps_undated_posts():
+    """A null date_gmt must not silently drop the post; dedupe stops repeats."""
+    async with make_client(serve_fixture("wordpress_posts.json")) as client:
+        items = await FETCHERS["wordpress"](
+            _wordpress_source(), make_config(lookback_hours=24 * 365 * 3), client
+        )
+    undated = next(i for i in items if i.published is None)
+    assert undated.title == "An Undated Post"
+
+
+async def test_wordpress_http_error_raises():
+    async with make_client(lambda r: httpx.Response(500)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await FETCHERS["wordpress"](_wordpress_source(), make_config(), client)
+
+
+async def test_wordpress_unexpected_payload_raises():
+    """WP error bodies are objects, not arrays — surface that as a source error
+    rather than an empty-but-healthy fetch."""
+    async with make_client(
+        lambda r: httpx.Response(200, json={"code": "rest_no_route"})
+    ) as client:
+        with pytest.raises(ValueError, match="expected a list of posts"):
+            await FETCHERS["wordpress"](_wordpress_source(), make_config(), client)
 
 
 async def test_fetch_all_collects_errors_and_skips():
