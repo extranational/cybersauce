@@ -12,11 +12,19 @@ auto-builds `main` and deploys to production. The build **fails loudly** on any
 malformed frontmatter, so a bad file blocks deployment rather than publishing
 broken content.
 
+This is the **content lane** of the two-lane branching model: commits touching
+only `content/digests/**` go straight to `main` without staging or review.
+The lane is scoped to this directory because `mdx.validate()` (which runs before
+git, and is what makes skipping review safe) only sees generated digests —
+hand-written blog posts are code-lane and go via `staging`. See
+`docs/DEPLOY.md` → "Branching model — two lanes".
+
 ## File location and naming
 
 - Directory: `content/digests/` — automated commits must touch **only** this
-  directory. Human site work never touches it (this is what keeps automated
-  pushes to `main` conflict-free; see docs/DEPLOY.md).
+  directory (never `git add -A`). Human work never touches it. Those disjoint
+  paths are what keep automated pushes to `main` conflict-free and make
+  promotion merges impossible to conflict; see docs/DEPLOY.md.
 - Filename: `<YYYY-MM-DD-HHmm>.mdx` in UTC, e.g. `2026-07-13-1400.mdx`.
   The filename becomes the permanent URL (`/digests/2026-07-13-1400`) and
   its lexicographic order is the feed order — never rename a published file.
@@ -101,4 +109,14 @@ CyberSauce run → write content/digests/<ts>.mdx → git commit → git push or
   `git pull --rebase origin main` and push again — content-only commits never
   conflict because nothing else touches `content/digests/`.
 - A failed Cloudflare build (bad frontmatter) publishes nothing; fix or delete
-  the offending file and push again.
+  the offending file and push again. Note this is the *second* line of defence:
+  CyberSauce validates the MDX before it ever reaches git, so a malformed
+  digest should never get this far.
+
+### Push cadence ⚠️
+
+The cron runs hourly, but **MDX pushes are throttled to ~every 4 hours**. Each
+push to `main` triggers a full Cloudflare production build, and the Free plan
+allows 500/month — hourly pushes would be ~730/mo and would stop production
+deploys mid-month. Do not raise the push cadence without re-reading
+`docs/DEPLOY.md` → "Build budget".

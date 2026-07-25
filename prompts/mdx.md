@@ -13,12 +13,13 @@ FRONTMATTER RULES (a malformed file blocks the site deploy — follow exactly):
    - `title`: the top story's headline, in double quotes, MAX 70 CHARACTERS — this limit is hard. Use the headline verbatim when it fits; if it is longer, rewrite it faithfully to fit (drop counts, subclauses, or vendor suffixes — no ellipsis, no truncation mid-word). Never a generic label like "CyberSauce Intel — <timestamp>", never a leading date or time.
    - `excerpt`: a plain-text teaser for the whole digest, in double quotes, max 160 characters. No markdown, no links.
    - `date`: exactly "{date_iso}" — copy it verbatim, INCLUDING the double quotes.
-   - `top_category`: the top story's section, in double quotes, copied EXACTLY from this list (section header → category key):
-     - ACTIVE EXPLOITS & INCIDENTS → "Active Exploits & Incidents"
-     - VULNERABILITIES & CVEs → "Vulnerabilities & CVEs"
-     - THREAT RESEARCH & DEEP DIVES → "Threat Research & Deep Dives"
-     - VENDOR BULLETINS & ADVISORIES → "Vendor Bulletins & Advisories"
-     - LESSER-KNOWN / UNDER-REPORTED → "Lesser-Known / Under-Reported"
+   - `top_category`: the category of the top story's section, in double quotes, copied EXACTLY from this list (source section header → category key):
+     - ACTIVE EXPLOITATION → "Active Exploits & Incidents"
+     - BREACHES & INCIDENTS → "Active Exploits & Incidents"
+     - CVEs & KEV → "Vulnerabilities & CVEs"
+     - RESEARCH & DEEP DIVES → "Threat Research & Deep Dives"
+     - ADVISORIES → "Vendor Bulletins & Advisories"
+     - UNDER-REPORTED → "Lesser-Known / Under-Reported"
    - `top_stories`: 2–5 entries, the most important stories across the whole report, TOP STORY FIRST. Each entry:
      - `title`: the story's headline, in double quotes.
      - `url`: the story's source link, in double quotes — ONLY if that exact URL appears in the source report. NEVER invent or guess a URL; if there is no confirmed link, omit the `url` line entirely.
@@ -26,9 +27,11 @@ FRONTMATTER RULES (a malformed file blocks the site deploy — follow exactly):
    Do not include `description` or `draft`.
 
 BODY RULES (standard Markdown, converted from the Slack mrkdwn):
-- Drop the Slack header line ("🔐 *CyberSauce Intel — …*"), the "_Monitoring N sources_" line, and the "_⏱ Next update…_" footer.
-- Each section header becomes an h2 with the same emoji, e.g. `## 🔓 VULNERABILITIES & CVEs`. Headings start at `##` — never `#`.
-- Each item becomes a list entry: `- [Title](url) — Source` followed by its TLDR sentence on the next line, then any `• detail` lines as an indented Markdown sub-list (`  - detail`), one per line, kept verbatim. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
+- Drop the Slack header line ("🔐 *CyberSauce Intel — …*") and the "_Monitoring N sources_" line.
+- Each section header becomes an h2 with the same emoji, e.g. `## 🔓 CVEs & KEV`. Headings start at `##` — never `#`.
+- Each STORY BLOCK becomes a list entry: `- [Headline](coverage-url)` — the headline linked to the block's Coverage URL (bold unlinked headline if the block has no Coverage link). Drop the leading tier emoji, impact score, and `|` (e.g. `🔥 9 | `); keep an `UPDATE: ` text prefix when the block starts with `↑ UPDATE |`; keep inline `` `CVE-…` `` codes. Then its TLDR sentence on the next line, then any `• detail` lines as an indented Markdown sub-list (`  - detail`), one per line, kept verbatim, then the block's remaining 📎 Coverage / 📄 Original / 👁 via line converted to Markdown links on its own line. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
+- Each CVE roundup line (in 🔓 CVEs & KEV) becomes one list entry, links converted, everything else kept verbatim: `- [CVE-…](url) — Vendor Product — CVSS n.n — description [KEV]`.
+- Each one-liner (`• *Label* (7) — Source`) becomes one list entry: `- **Label** — [Source](url)`, dropping the parenthesized impact score.
 - Convert `*bold*` to `**bold**` and keep `_italic_` and `` `code` `` as-is.
 - Cover every section and item from the source report — do not drop or add stories.
 - Preserve the story blocks' Coverage / Original / via links exactly as given; never substitute or invent URLs.
@@ -41,7 +44,7 @@ SHAPE EXAMPLE (structure only — do not copy its content):
 title: "Critical RCE in WidgetServer under active exploitation"
 excerpt: "A CVSS 9.8 WidgetServer RCE headlines this run, alongside two vendor advisories."
 date: "2026-05-24T20:03:21Z"
-top_category: "Vulnerabilities & CVEs"
+top_category: "Active Exploits & Incidents"
 top_stories:
   - title: "Critical RCE in WidgetServer under active exploitation"
     url: "https://example.com/widgetserver-rce"
@@ -50,10 +53,17 @@ top_stories:
     summary: "One plain-text sentence of context."
 ---
 
-## 🔓 VULNERABILITIES & CVEs
+## 🚨 ACTIVE EXPLOITATION
 
-- [Critical RCE in WidgetServer under active exploitation](https://example.com/widgetserver-rce) — Feed A
+- [Critical RCE in WidgetServer under active exploitation](https://example.com/widgetserver-rce) `CVE-2026-1234`
 CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch immediately.
+  - Who: internet-exposed WidgetServer deployments
+  - How: crafted request to the admin endpoint, no auth required
+📎 [Coverage: example.com](https://example.com/widgetserver-rce) · 📄 [Original: vendor.example.com](https://vendor.example.com/advisory) · 👁 via Feed A, Feed B
+
+## 🔓 CVEs & KEV
+
+- [CVE-2026-5678](https://example.com/cve-2026-5678) — Vendor Product — CVSS 7.5 — buffer overflow in file parser [KEV]
 ---USER---
 SOURCE REPORT (Slack mrkdwn):
 {report}
