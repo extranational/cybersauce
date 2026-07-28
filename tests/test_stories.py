@@ -1,4 +1,6 @@
 """Story fingerprinting and cross-run memory."""
+import json
+
 import pytest
 
 from cybersauce import store
@@ -24,3 +26,102 @@ def test_record_published(tmp_path):
     assert row["fingerprint"] == "ivanti-epmm+CVE-2026-4427"
     assert row["headline"] == "ivanti-epmm"
     conn.close()
+
+
+# --- token matching -------------------------------------------------------
+
+def test_label_tokens_drops_cve_and_numeric_tokens():
+    # a bare label and the same label with its CVE appended must normalize alike
+    assert stories.label_tokens("checkpoint-smartconsole-auth-bypass") == (
+        stories.label_tokens("checkpoint-smartconsole-auth-bypass-cve-2026-16232")
+    )
+
+
+def test_label_tokens_is_order_independent():
+    a = stories.label_tokens("anubis-ransomware-coca-cola-fairlife-attack")
+    b = stories.label_tokens("anubis-coca-cola-fairlife-ransomware-attack")
+    assert a == b
+
+
+def test_similarity_bounds():
+    assert stories.similarity(set(), set()) == 0.0
+    assert stories.similarity({"a"}, set()) == 0.0
+    assert stories.similarity({"a", "b"}, {"a", "b"}) == 1.0
+    assert stories.similarity({"a", "b"}, {"b", "c"}) == pytest.approx(1 / 3)
+
+
+def _index(pairs):
+    """Minimal stand-in for story_index rows (dicts index like sqlite3.Row)."""
+    return [
+        {"fingerprint": fp, "headline": fp, "cve_ids": json.dumps(cves),
+         "last_updated": updated}
+        for fp, cves, updated in pairs
+    ]
+
+
+# fingerprint pairs observed repeating across runs in production
+REAL_REPEATS = [
+    ("anubis-ransomware-coca-cola-fairlife-attack",
+     "anubis-coca-cola-fairlife-ransomware-attack"),
+    ("checkpoint-smartconsole-auth-bypass+CVE-2026-16232",
+     "checkpoint-smartconsole-auth-bypass-cve-2026-16232+CVE-2026-16232"),
+    ("adobe-chrome-extension-whatsapp-web-flaw",
+     "adobe-acrobat-chrome-extension-whatsapp-web-flaw"),
+    ("hermes-ai-agent-thai-finance-ministry",
+     "hermes-ai-agent-thai-finance-ministry-attack"),
+    ("chatgpt-agentforger-phishing-rce",
+     "chatgpt-agentforger-vulnerability-phishing-rce"),
+    ("anthropic-claude-cowork-sandbox-escape",
+     "anthropic-claude-cowork-sandbox-escape+CVE-2026-46331"),
+]
+
+
+@pytest.mark.parametrize("published,repeat", REAL_REPEATS)
+def test_match_published_catches_real_repeats(published, repeat):
+    index = _index([(published, [], "2026-07-21T19:24:00+00:00")])
+    assert stories.match_published(repeat, [], index, 0.8) == published
+
+
+def test_match_published_ignores_unrelated_stories():
+    index = _index([
+        ("cisco-asa-webvpn-rce", [], "2026-07-21T19:24:00+00:00"),
+        ("anubis-ransomware-coca-cola-fairlife-attack", [], "2026-07-22T19:24:00+00:00"),
+    ])
+    assert stories.match_published("okta-scim-token-leak", [], index, 0.8) is None
+
+
+def test_match_published_prefers_best_score():
+    index = _index([
+        ("adobe-chrome-extension-flaw", [], "2026-07-21T19:24:00+00:00"),
+        ("adobe-chrome-extension-whatsapp-web-flaw", [], "2026-07-20T19:24:00+00:00"),
+    ])
+    got = stories.match_published(
+        "adobe-acrobat-chrome-extension-whatsapp-web-flaw", [], index, 0.8
+    )
+    assert got == "adobe-chrome-extension-whatsapp-web-flaw"
+
+
+def test_match_published_empty_index():
+    assert stories.match_published("anything-at-all", [], [], 0.8) is None
+
+
+def test_candidates_for_filters_and_caps():
+    index = _index([
+        ("ivanti-epmm-zero-days", ["CVE-2026-4427"], "2026-07-24T00:00:00+00:00"),
+        ("ivanti-epmm-followup", [], "2026-07-23T00:00:00+00:00"),
+        ("totally-unrelated-breach", [], "2026-07-22T00:00:00+00:00"),
+    ])
+    got = stories.candidates_for([{"ivanti", "epmm"}], index, limit=10)
+    assert [r["fingerprint"] for r in got] == [
+        "ivanti-epmm-zero-days", "ivanti-epmm-followup"
+    ]
+    assert len(stories.candidates_for([{"ivanti", "epmm"}], index, limit=1)) == 1
+
+
+def test_candidates_for_matches_on_cve_id():
+    index = _index([
+        ("some-vendor-advisory", ["CVE-2026-4427"], "2026-07-24T00:00:00+00:00"),
+        ("unrelated-story", [], "2026-07-23T00:00:00+00:00"),
+    ])
+    got = stories.candidates_for([{"CVE-2026-4427"}], index, limit=10)
+    assert [r["fingerprint"] for r in got] == ["some-vendor-advisory"]

@@ -3,3 +3,10 @@ __pycache__/
 .venv/
 .env
 state/
+
+# SQLite databases and their WAL sidecars (prod backups get dropped at the
+# repo root for analysis; state/ is already covered above)
+*.db
+*.db-shm
+*.db-wal
+*.bak

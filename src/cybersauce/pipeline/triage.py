@@ -48,7 +48,7 @@ def _default(row) -> TriageResult:
     return TriageResult(impact=5, cluster=row["title"], kind="research")
 
 
-def _parse_entry(entry: dict, row) -> TriageResult:
+def _parse_entry(entry: dict, row, known_fingerprints: set[str] = frozenset()) -> TriageResult:
     result = _default(row)
     try:
         result.impact = max(0, min(10, int(entry.get("impact"))))
@@ -60,8 +60,10 @@ def _parse_entry(entry: dict, row) -> TriageResult:
     kind = entry.get("kind")
     result.kind = kind if kind in KINDS else "research"
     result.low_coverage = bool(entry.get("low_coverage", False))
+    # Only a fingerprint we actually showed the model counts: an invented one
+    # would silently suppress a story that was never published.
     dup = entry.get("duplicate_of")
-    result.duplicate_of = dup if isinstance(dup, str) and dup else None
+    result.duplicate_of = dup if isinstance(dup, str) and dup in known_fingerprints else None
     result.material_update = bool(entry.get("material_update", False)) and result.duplicate_of is not None
     reason = entry.get("update_reason", "")
     result.update_reason = reason if isinstance(reason, str) else ""
@@ -119,16 +121,30 @@ def run_triage(
 ) -> dict[str, TriageResult]:
     """Score every row; returns {item key: TriageResult}. Batch failures fall
     back to defaults for that batch — triage never raises."""
+    # imported here: stories imports Cluster from this module
+    from cybersauce.pipeline import stories
+
     template = (config.root / "prompts" / "triage.md").read_text(encoding="utf-8")
-    index_lines = "\n".join(
-        f"{r['fingerprint']} | {r['headline']} | {r['cve_ids']}" for r in index_rows
-    ) or "(none)"
     batch_size = int(config.triage.get("batch_size", 50))
+    index_max = int(config.triage.get("story_index_max", 60))
     model = config.triage.get("model")
     results: dict[str, TriageResult] = {}
 
     for start in range(0, len(rows), batch_size):
         batch = rows[start : start + batch_size]
+        # Show the model only stories plausibly related to this batch. The full
+        # index reaches hundreds of rows (~24k tokens), which buries the real
+        # match and makes duplicate detection miss almost everything.
+        batch_tokens = [
+            stories.label_tokens(f"{row['title']} {row['summary'] or ''}")
+            | set(CVE_RE.findall(f"{row['title']} {row['summary'] or ''} {row['link']}"))
+            for row in batch
+        ]
+        candidates = stories.candidates_for(batch_tokens, index_rows, index_max)
+        known_fingerprints = {r["fingerprint"] for r in candidates}
+        index_lines = "\n".join(
+            f"{r['fingerprint']} | {r['headline']} | {r['cve_ids']}" for r in candidates
+        ) or "(none)"
         payload = [
             {
                 "id": f"i{start + i}",
@@ -158,6 +174,7 @@ def run_triage(
         for i, row in enumerate(batch):
             entry = parsed.get(f"i{start + i}")
             results[row["key"]] = (
-                _parse_entry(entry, row) if isinstance(entry, dict) else _default(row)
+                _parse_entry(entry, row, known_fingerprints)
+                if isinstance(entry, dict) else _default(row)
             )
     return results

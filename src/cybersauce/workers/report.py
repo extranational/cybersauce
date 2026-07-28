@@ -78,12 +78,13 @@ def _run_locked(
                 conn.execute("UPDATE items SET title=? WHERE key=?", (clean, row["key"]))
 
     # -- triage (persisted; only untriaged rows pay for an LLM call) --------
+    story_rows = store.story_index(conn)
     untriaged = set(store.untriaged_keys(conn, [r["key"] for r in rows]))
     results: dict[str, triage.TriageResult] = {}
     if config.triage.get("enabled", True) and untriaged:
         try:
             fresh = triage.run_triage(
-                [r for r in rows if r["key"] in untriaged], store.story_index(conn), config
+                [r for r in rows if r["key"] in untriaged], story_rows, config
             )
         except ConfigError as e:
             print(f"config error: {e}", file=sys.stderr)
@@ -104,6 +105,19 @@ def _run_locked(
             )
 
     clusters = triage.build_clusters(rows, results)
+
+    # Deterministic re-coverage check. The LLM's duplicate_of call is the only
+    # other cross-run defense and it fires on well under 1% of items, so the
+    # same story republishes hours later under a slightly reworded label.
+    # Matching on the label's word set catches that drift; a cluster the model
+    # flagged as a material update still publishes (policy.partition).
+    threshold = float(config.triage.get("duplicate_similarity", 0.8))
+    for cluster in clusters:
+        if cluster.is_duplicate:
+            continue
+        if stories.match_published(cluster.label, cluster.cve_ids, story_rows, threshold):
+            cluster.is_duplicate = True
+
     verdict = policy.partition(clusters, config)
 
     if not dry_run:
