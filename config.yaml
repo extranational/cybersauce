@@ -69,6 +69,11 @@ triage:
   batch_size: 50
   noise_warn_rate: 0.3            # per-source noise-rate warning threshold
   noise_warn_min_items: 10        # over trailing 7 days
+  duplicate_similarity: 0.8       # label word-set overlap vs already-published
+                                  # stories; at/above this the cluster is
+                                  # suppressed as re-coverage
+  story_index_max: 60             # published stories shown to the triage LLM
+                                  # per batch (candidates only, not the lot)
 
 # Publication policy: every run posts the full digest — breaking stories
 # (impact >= publish_threshold) as story blocks, mid-tier as one-liners,

@@ -9,9 +9,10 @@ from cybersauce import screen, store
 from cybersauce.models import Config, Item
 from cybersauce.pipeline import cve as cve_mod
 from cybersauce.pipeline import enrich as enrich_mod
+from cybersauce.pipeline import stories as stories_mod
 from cybersauce.pipeline import synthesize
 from cybersauce.pipeline import triage as triage_mod
-from cybersauce.pipeline.triage import TriageResult
+from cybersauce.pipeline.triage import Cluster, TriageResult
 from cybersauce.workers import report
 
 from conftest import make_config, make_item
@@ -399,6 +400,62 @@ def test_duplicate_suppressed(pipeline_env, monkeypatch):
     assert posted == []
     row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
     assert row["disposition"] == "duplicate"
+
+
+def _publish_story(conn, label, cve_ids=()):
+    """Record a story as already published, as a prior successful run would."""
+    stories_mod.record_published(conn, [Cluster(
+        label=label, impact=9, kind="breach", cve_ids=list(cve_ids), keys=[], rows=[])])
+
+
+def test_reworded_label_suppressed_as_re_coverage(pipeline_env, monkeypatch):
+    """Real case: the same story republished 5 days later with words reordered."""
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "anubis-ransomware-coca-cola-fairlife-attack")
+    k = _add_vetted(conn, 1, "Anubis hits Coca-Cola bottler", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="anubis-coca-cola-fairlife-ransomware-attack", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert posted == []
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "duplicate"
+
+
+def test_material_update_publishes_despite_label_match(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "hermes-ai-agent-thai-finance-ministry")
+    k = _add_vetted(conn, 1, "Thai ministry breach widens", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="hermes-ai-agent-thai-finance-ministry-attack", kind="breach",
+        duplicate_of="hermes-ai-agent-thai-finance-ministry", material_update=True,
+        update_reason="scope grew")})
+    assert report.run([], config, conn) == 0
+    assert "Thai ministry breach widens" in posted[0]
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "reported"
+
+
+def test_unrelated_story_not_suppressed(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "anubis-ransomware-coca-cola-fairlife-attack")
+    k = _add_vetted(conn, 1, "Okta SCIM token leak", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="okta-scim-token-leak", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert "Okta SCIM token leak" in posted[0]
+
+
+def test_distinct_cve_in_same_product_not_suppressed(pipeline_env, monkeypatch):
+    """A second, genuinely different vuln in the same product must still post."""
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "kibana-missing-authorization-info-disclosure",
+                   ["CVE-2026-63143"])
+    k = _add_vetted(conn, 1, "Kibana authz flaw", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="kibana-missing-authorization-info-disclosure",
+        kind="advisory", cve_ids=["CVE-2026-63262"])})
+    assert report.run([], config, conn) == 0
+    assert "Kibana authz flaw" in posted[0]
 
 
 def test_every_run_posts_cve_roundup_section(pipeline_env, monkeypatch):

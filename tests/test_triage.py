@@ -72,17 +72,70 @@ def test_run_triage_clamps_and_whitelists(monkeypatch):
     assert results["k2"].impact == 0
 
 
+def _story(fingerprint, cve_ids=(), updated="2026-07-24T00:00:00+00:00"):
+    return FakeRow(fingerprint=fingerprint, headline=fingerprint,
+                   cve_ids=json.dumps(list(cve_ids)), last_updated=updated)
+
+
 def test_run_triage_duplicate_fields(monkeypatch):
     response = json.dumps({
         "i0": {"impact": 8, "cve_ids": [], "cluster": "ivanti-epmm", "kind": "exploit-activity",
-                "duplicate_of": "fp-ivanti", "material_update": True,
+                "duplicate_of": "ivanti-epmm-zero-days", "material_update": True,
                 "update_reason": "exploitation began"},
         "i1": {"impact": 0, "cve_ids": [], "cluster": "d", "kind": "noise"},
     })
     monkeypatch.setattr(triage, "synthesize", lambda *a, **k: response)
-    results = triage.run_triage(_rows(), [], _config())
-    assert results["k1"].duplicate_of == "fp-ivanti"
+    index = [_story("ivanti-epmm-zero-days")]
+    results = triage.run_triage(_rows(), index, _config())
+    assert results["k1"].duplicate_of == "ivanti-epmm-zero-days"
     assert results["k1"].material_update is True
+
+
+def test_run_triage_rejects_unknown_duplicate_fingerprint(monkeypatch):
+    """A fingerprint the model invented must not suppress a real story."""
+    response = json.dumps({
+        "i0": {"impact": 8, "cve_ids": [], "cluster": "ivanti-epmm", "kind": "exploit-activity",
+                "duplicate_of": "never-published-this", "material_update": True,
+                "update_reason": "made up"},
+    })
+    monkeypatch.setattr(triage, "synthesize", lambda *a, **k: response)
+    results = triage.run_triage(_rows(), [_story("ivanti-epmm-zero-days")], _config())
+    assert results["k1"].duplicate_of is None
+    assert results["k1"].material_update is False
+
+
+def test_run_triage_sends_only_candidate_stories(monkeypatch):
+    """The full index runs to hundreds of rows; only plausible ones are sent."""
+    captured = {}
+
+    def fake_synthesize(envelope, *a, **k):
+        captured["envelope"] = f"{envelope.system}\n{envelope.user}"
+        return "{}"
+
+    monkeypatch.setattr(triage, "synthesize", fake_synthesize)
+    index = [_story("ivanti-epmm-zero-days")] + [
+        _story(f"unrelated-story-number-{i}") for i in range(200)
+    ]
+    triage.run_triage(_rows(), index, _config())
+    assert "ivanti-epmm-zero-days" in captured["envelope"]
+    assert "unrelated-story-number-7" not in captured["envelope"]
+
+
+def test_run_triage_caps_candidate_index(monkeypatch):
+    captured = {}
+
+    def fake_synthesize(envelope, *a, **k):
+        captured["envelope"] = f"{envelope.system}\n{envelope.user}"
+        return "{}"
+
+    monkeypatch.setattr(triage, "synthesize", fake_synthesize)
+    # 50 stories that all share the token "ivanti" with row k1
+    index = [_story(f"ivanti-epmm-variant-{i}") for i in range(50)]
+    config = _config()
+    config.triage["story_index_max"] = 5
+    triage.run_triage(_rows(), index, config)
+    sent = sum(1 for i in range(50) if f"ivanti-epmm-variant-{i}" in captured["envelope"])
+    assert sent == 5
 
 
 def test_build_clusters_groups_and_aggregates():
