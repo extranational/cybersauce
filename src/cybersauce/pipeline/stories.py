@@ -82,8 +82,27 @@ def candidates_for(token_sets: list[set[str]], index_rows: list, limit: int) -> 
     return [row for _, _, row in scored[:limit]]
 
 
-def record_published(conn: sqlite3.Connection, clusters: list[Cluster]) -> None:
+def record_published(
+    conn: sqlite3.Connection, clusters: list[Cluster], enrichments: dict | None = None
+) -> None:
+    """Fingerprint each published story and record the URLs it linked, so a
+    later run can neither relink the same URL nor re-report the same story."""
+    enrichments = enrichments or {}
     for cluster in clusters:
-        store.upsert_story(
-            conn, fingerprint(cluster.label, cluster.cve_ids), cluster.label, cluster.cve_ids
-        )
+        fp = fingerprint(cluster.label, cluster.cve_ids)
+        store.upsert_story(conn, fp, cluster.label, cluster.cve_ids)
+        enrichment = enrichments.get(cluster.label)
+        links: list[tuple[str, str]] = []
+        if enrichment is not None:
+            if enrichment.best_coverage_url:
+                links.append((enrichment.best_coverage_url, "coverage"))
+            if enrichment.original_source_url:
+                links.append((enrichment.original_source_url, "original"))
+        # story_block falls back to the cluster's own link when enrichment
+        # supplied no coverage URL — the ledger has to record what was shown.
+        if not any(role == "coverage" for _, role in links):
+            for row in cluster.rows:
+                if row["link"]:
+                    links.append((row["link"], "coverage"))
+                    break
+        store.record_story_links(conn, fp, links)

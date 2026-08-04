@@ -236,8 +236,9 @@ def _run_locked(
             return EXIT_SLACK
         print(f"posted {posted} message(s) to {config.slack_channel}")
         mdx_file, mdx_error = _publish_mdx(report, config, now)
-        stories.record_published(conn, publish_list)
+        stories.record_published(conn, publish_list, enrichments)
         store.prune_stories(conn, config.stories_retention_days)
+        store.prune_story_links(conn, config.stories_retention_days)
 
     store.mark_reported(conn, published_keys)
     summary = {
