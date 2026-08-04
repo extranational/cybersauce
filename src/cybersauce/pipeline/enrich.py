@@ -127,6 +127,7 @@ def enrich_cluster(
 
         max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
         pages: list[tuple[str, str]] = []
+        attributions: list[sourcing.SourceCandidate] = []
         for url in [r.url for r in results] + [
             u for u in candidates if u not in {r.url for r in results}
         ]:
@@ -135,12 +136,23 @@ def enrich_cluster(
             page = fetch_readable(url, client, config)
             if page:
                 pages.append((url, page.text))
+                for candidate in sourcing.source_candidates(url, page.links):
+                    if websearch.is_paywalled(candidate.url, config.paywalled_domains):
+                        continue
+                    if candidate.url not in {a.url for a in attributions}:
+                        attributions.append(candidate)
                 # pages can reveal further citation links (e.g. vendor advisories)
                 for found in extract_urls(page.text) + [l.url for l in page.links]:
                     if found not in candidates and not websearch.is_paywalled(
                         found, config.paywalled_domains
                     ):
                         candidates.append(found)
+
+        # Attributed links are candidates in their own right: the model may only
+        # choose URLs from this list.
+        for candidate in attributions:
+            if candidate.url not in candidates:
+                candidates.append(candidate.url)
 
         material_parts = [
             f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
@@ -149,6 +161,12 @@ def enrich_cluster(
         material_parts += [f"[search result] {r.title} ({r.url}): {r.snippet}" for r in results]
         material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
 
+        attribution_lines = "\n".join(
+            f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
+            + (f"\n  names: {c.entity}" if c.corroborated else "")
+            for c in attributions
+        ) or "(none)"
+
         template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
         envelope = build_envelope(
             template,
@@ -156,9 +174,10 @@ def enrich_cluster(
                 "label": cluster.label,
                 "cve_ids": ", ".join(cluster.cve_ids) or "none",
                 "candidate_urls": "\n".join(candidates) or "(none)",
+                "attributions": attribution_lines,
                 "material": "\n\n".join(material_parts),
             },
-            untrusted={"material"},
+            untrusted={"material", "attributions"},
         )
         raw = synthesize(envelope, config, model=config.enrichment.get("model"), max_tokens=1000)
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
@@ -175,12 +194,31 @@ def enrich_cluster(
             b.strip() for b in (raw_bullets if isinstance(raw_bullets, list) else [])
             if isinstance(b, str) and b.strip()
         ]
+
+        coverage = valid_url(parsed.get("best_coverage_url"))
+        original = valid_url(parsed.get("original_source_url"))
+        # A "source" on the same site as the coverage is the outlet citing
+        # itself, not a primary document.
+        if original and coverage and sourcing.same_site(original, coverage):
+            original = None
+        # The model declined but the article named a source outright: take it.
+        if original is None:
+            for candidate in attributions:
+                if candidate.corroborated and not (
+                    coverage and sourcing.same_site(candidate.url, coverage)
+                ):
+                    original = candidate.url
+                    break
+        page_links = [l for _, text in pages for l in extract_urls(text)]
+        if original:
+            original = sourcing.rewrite_url(original, page_links)
+
         return Enrichment(
             headline=headline.strip(),
             tldr=tldr.strip(),
             bullets=bullets,
-            best_coverage_url=valid_url(parsed.get("best_coverage_url")),
-            original_source_url=valid_url(parsed.get("original_source_url")),
+            best_coverage_url=coverage,
+            original_source_url=original,
         )
     except Exception as e:
         print(f"enrich: {cluster.label} failed ({e}); falling back")
