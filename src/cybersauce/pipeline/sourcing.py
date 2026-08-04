@@ -87,3 +87,50 @@ def split_sentences(text: str) -> list[tuple[int, int, str]]:
         offset = start + (len(text[start:]) - len(text[start:].lstrip()))
         spans.append((offset, len(text), tail))
     return spans
+
+
+# Capitalized runs, e.g. "OpenSource Malware", "Cyber Security News".
+_ENTITY_RE = re.compile(r"\b([A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,3})")
+
+# Words that start a sentence or an attribution clause and are never the org.
+_ENTITY_STOP = {
+    "according", "analysts", "researchers", "engineers", "the", "a", "an",
+    "in", "its", "their", "this", "that", "said", "wrote", "published",
+    "disclosed", "detailed", "documented", "reported", "new", "it", "he",
+    "she", "they", "we", "but", "and", "however", "meanwhile", "later",
+}
+
+
+def _squash(value: str) -> str:
+    """Lowercase alphanumerics only — 'OpenSource Malware' -> 'opensourcemalware'."""
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def entities(sentence: str) -> list[str]:
+    """Capitalized organization-shaped names in a sentence, in order."""
+    out: list[str] = []
+    for match in _ENTITY_RE.finditer(sentence):
+        name = match.group(1).strip(" .")
+        words = [w for w in name.split() if w.lower() not in _ENTITY_STOP]
+        if not words:
+            continue
+        candidate = " ".join(words)
+        if len(_squash(candidate)) >= 3 and candidate not in out:
+            out.append(candidate)
+    return out
+
+
+def corroborates(entity: str, url: str) -> bool:
+    """True when the named organization appears in the URL's domain or path.
+
+    This is what replaces domain tiering: the article names its own source and
+    the URL confirms it. Claroty -> claroty.com, Jesta -> jesta.ai,
+    OpenSource Malware -> opensourcemalware.com, Volexity -> github.com/volexity.
+    """
+    name = _squash(entity)
+    if len(name) < 3:
+        return False
+    parsed = urlparse(url)
+    domain = _squash(registrable(url))
+    path = _squash(parsed.path)
+    return name in domain or name in path

@@ -55,3 +55,39 @@ def test_split_sentences_returns_offsets():
         "One thing happened.", "Then another!", "And a third?"]
     start, end, sentence = spans[1]
     assert text[start:end] == sentence
+
+
+# (entity named in the article, source URL) — all four fetchable corpus examples
+CORROBORATED = [
+    ("Claroty", "https://web-assets.claroty.com/resource-downloads/team82-data-center-report.pdf"),
+    ("Microsoft", "https://www.microsoft.com/en-us/security/blog/2026/07/31/captivecrunch/"),
+    ("OpenSource Malware", "https://opensourcemalware.com/blog/nullreceiver-dprk-c2-technique"),
+    ("Jesta", "https://jesta.ai/blog/darkreasoning"),
+]
+
+
+@pytest.mark.parametrize("entity,url", CORROBORATED)
+def test_corroborates_on_real_examples(entity, url):
+    assert sourcing.corroborates(entity, url) is True
+
+
+def test_corroborates_rejects_unrelated_domain():
+    assert sourcing.corroborates("Claroty", "https://bleepingcomputer.com/news/x") is False
+
+
+def test_corroborates_matches_path_when_domain_differs():
+    # research hosted on a platform: the org name survives in the path
+    assert sourcing.corroborates(
+        "Volexity", "https://github.com/volexity/threat-intel") is True
+
+
+def test_entities_pulls_capitalized_names():
+    got = sourcing.entities(
+        "Microsoft said in a report shared with Cyber Security News that the operation spread.")
+    assert "Microsoft" in got
+
+
+def test_entities_skips_sentence_initial_stopwords():
+    got = sourcing.entities("According to new research from Claroty, exposure is wide.")
+    assert "Claroty" in got
+    assert "According" not in got
