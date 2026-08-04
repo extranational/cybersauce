@@ -1,4 +1,5 @@
 """Standardized story block rendering (spec §6) and placeholder stripping."""
+from cybersauce.pipeline import render
 from cybersauce.pipeline.enrich import Enrichment
 from cybersauce.pipeline.render import (
     one_liner, story_block, strip_placeholder_sections, tier_emoji,
@@ -37,8 +38,8 @@ def test_story_block_enriched_exact_format():
     assert lines[2] == "• enterprise EPMM deployments"
     assert lines[3] == "• unauthenticated remote code execution"
     assert lines[4] == "• chained auth-bypass and RCE flaws"
-    assert lines[5] == ("📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
-                        " · 📄 <https://forums.ivanti.com/adv|Original: forums.ivanti.com>"
+    assert lines[5] == ("📄 <https://forums.ivanti.com/adv|Source: forums.ivanti.com>"
+                        " · 📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
                         " · 👁 via @vxunderground, r/blueteamsec (+1)")
 
 
@@ -54,7 +55,7 @@ def test_story_block_fallback_uses_corpus_link():
     lines = block.split("\n")
     assert "*Ivanti EPMM exploited*" in lines[0]
     assert "<https://corp.test/story|Coverage: corp.test>" in lines[2]
-    assert "Original:" not in block
+    assert "📄" not in block
 
 
 def test_one_liner():
@@ -158,7 +159,7 @@ def test_story_block_enriched_bad_urls_fall_back_or_drop():
                    original_source_url="javascript:x")
     block = story_block(_cluster(), e)
     assert "<https://corp.test/story|Coverage: corp.test>" in block
-    assert "Original:" not in block
+    assert "📄" not in block
     assert "javascript:" not in block and "data:text" not in block
 
 
@@ -187,3 +188,33 @@ def test_sanitize_links_neutralizes_injected_tokens():
     assert sanitize_links("<ftp://a.test/x|dl>") == "dl"
     # already-escaped text has no angle brackets to match — untouched
     assert sanitize_links("&lt;!channel&gt;") == "&lt;!channel&gt;"
+
+
+def test_story_block_leads_with_source_when_present():
+    from cybersauce.pipeline.enrich import Enrichment
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/story",
+           "summary": "s", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=9, kind="breach", cve_ids=[],
+                      keys=["k"], rows=[row])
+    enrichment = Enrichment(headline="Headline", tldr="What happened.", bullets=["b"],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url="https://vendor.test/advisory")
+    block = render.story_block(cluster, enrichment)
+    links = block.splitlines()[-1]
+    assert links.index("📄") < links.index("📎"), "source must precede coverage"
+    assert "Source: vendor.test" in links
+    assert "Coverage: outlet.test" in links
+
+
+def test_story_block_coverage_only_when_no_source():
+    from cybersauce.pipeline.enrich import Enrichment
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/story",
+           "summary": "s", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=9, kind="breach", cve_ids=[],
+                      keys=["k"], rows=[row])
+    enrichment = Enrichment(headline="Headline", tldr="What happened.", bullets=["b"],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url=None)
+    links = render.story_block(cluster, enrichment).splitlines()[-1]
+    assert "📄" not in links
+    assert "Coverage: outlet.test" in links

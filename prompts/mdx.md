@@ -29,12 +29,12 @@ FRONTMATTER RULES (a malformed file blocks the site deploy — follow exactly):
 BODY RULES (standard Markdown, converted from the Slack mrkdwn):
 - Drop the Slack header line ("🔐 *CyberSauce Intel — …*") and the "_Monitoring N sources_" line.
 - Each section header becomes an h2 with the same emoji, e.g. `## 🔓 CVEs & KEV`. Headings start at `##` — never `#`.
-- Each STORY BLOCK becomes a list entry: `- [Headline](coverage-url)` — the headline linked to the block's Coverage URL (bold unlinked headline if the block has no Coverage link). Drop the leading tier emoji, impact score, and `|` (e.g. `🔥 9 | `); keep an `UPDATE: ` text prefix when the block starts with `↑ UPDATE |`; keep inline `` `CVE-…` `` codes. Then its TLDR sentence on the next line, then any `• detail` lines as an indented Markdown sub-list (`  - detail`), one per line, kept verbatim, then the block's remaining 📎 Coverage / 📄 Original / 👁 via line converted to Markdown links on its own line. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
+- Each STORY BLOCK becomes a list entry: `- [Headline](coverage-url)` — the headline linked to the block's Coverage URL (bold unlinked headline if the block has no Coverage link). Drop the leading tier emoji, impact score, and `|` (e.g. `🔥 9 | `); keep an `UPDATE: ` text prefix when the block starts with `↑ UPDATE |`; keep inline `` `CVE-…` `` codes. Then its TLDR sentence on the next line, then any `• detail` lines as an indented Markdown sub-list (`  - detail`), one per line, kept verbatim, then the block's remaining 📄 Source / 📎 Coverage / 👁 via line converted to Markdown links on its own line, in that order. Convert Slack links `<url|text>` to `[text](url)`; only use URLs that appear in the source report.
 - Each CVE roundup line (in 🔓 CVEs & KEV) becomes one list entry, links converted, everything else kept verbatim: `- [CVE-…](url) — Vendor Product — CVSS n.n — description [KEV]`.
 - Each one-liner (`• *Label* (7) — Source`) becomes one list entry: `- **Label** — [Source](url)`, dropping the parenthesized impact score.
 - Convert `*bold*` to `**bold**` and keep `_italic_` and `` `code` `` as-is.
 - Cover every section and item from the source report — do not drop or add stories.
-- Preserve the story blocks' Coverage / Original / via links exactly as given; never substitute or invent URLs.
+- Preserve the story blocks' Source / Coverage / via links exactly as given; never substitute or invent URLs.
 - No JSX, no raw HTML tags, no `import`/`export` lines, no autolinks like `<https://…>`.
 - Escape any literal `{`, `}` or `<` in prose as `\{`, `\}`, `\<` (MDX treats them as code).
 
@@ -59,7 +59,7 @@ top_stories:
 CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch immediately.
   - Who: internet-exposed WidgetServer deployments
   - How: crafted request to the admin endpoint, no auth required
-📎 [Coverage: example.com](https://example.com/widgetserver-rce) · 📄 [Original: vendor.example.com](https://vendor.example.com/advisory) · 👁 via Feed A, Feed B
+📄 [Source: vendor.example.com](https://vendor.example.com/advisory) · 📎 [Coverage: example.com](https://example.com/widgetserver-rce) · 👁 via Feed A, Feed B
 
 ## 🔓 CVEs & KEV
 

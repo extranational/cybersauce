@@ -148,10 +148,12 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
 
     body = [escape_mrkdwn(_one_line(b)) for b in body]
     links = []
+    # Source first: the primary document is the reason to read the digest
+    # rather than the outlet. Coverage is the citation, not the headline act.
+    if original:
+        links.append(f"📄 <{original}|Source: {_host(original)}>")
     if coverage:
         links.append(f"📎 <{coverage}|Coverage: {_host(coverage)}>")
-    if original:
-        links.append(f"📄 <{original}|Original: {_host(original)}>")
     links.append(via_line(cluster))
     return "\n".join([line1, *body, " · ".join(links)])
 
