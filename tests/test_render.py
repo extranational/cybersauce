@@ -256,3 +256,49 @@ def test_source_backfill_line_escapes_headline():
 
 def test_source_backfill_line_drops_unsafe_url():
     assert render.source_backfill_line("Story", "javascript:alert(1)") == ""
+
+
+# --- version ranges as words ----------------------------------------------
+# CVE descriptions carry 562 comparisons across the corpus ("marimo < 0.23.15",
+# "Siemens <=V35.015"). Rendering the operator as a word says the same thing,
+# reads better, and keeps '<' out of the MDX conversion entirely.
+
+def test_version_range_lt_becomes_before():
+    assert render.normalize_version_ranges("marimo < 0.23.15 is affected") == (
+        "marimo before 0.23.15 is affected")
+
+
+def test_version_range_lte_becomes_through():
+    assert render.normalize_version_ranges("Siemens <=V35.015") == (
+        "Siemens through V35.015")
+
+
+def test_version_range_handles_missing_space():
+    assert render.normalize_version_ranges("Edgenius versions <3.2.4.1") == (
+        "Edgenius versions before 3.2.4.1")
+
+
+def test_version_range_leaves_tags_alone():
+    """The 3 non-version cases in the corpus must keep their '<' so the
+    mrkdwn escape (and the MDX escape downstream) still sees them."""
+    for text in ("<script>alert(1)</script>", "a <Link> component", "<redacted>"):
+        assert render.normalize_version_ranges(text) == text
+
+
+def test_version_range_leaves_mrkdwn_tokens_alone():
+    for text in ("<!channel>", "<https://evil.test|click>"):
+        assert render.normalize_version_ranges(text) == text
+
+
+def test_story_block_renders_version_range_as_words():
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/a",
+           "summary": "", "raw_html": "", "source": "Feed"}
+    cluster = Cluster(label="s", impact=9, kind="cve", cve_ids=[], keys=["k"], rows=[row])
+    e = Enrichment(headline="marimo < 0.23.15 leaks API keys", tldr="Affects marimo < 0.23.15.",
+                   bullets=["Update to <=0.23.16"], best_coverage_url=None,
+                   original_source_url=None)
+    block = render.story_block(cluster, e)
+    assert "marimo before 0.23.15 leaks API keys" in block
+    assert "Affects marimo before 0.23.15." in block
+    assert "Update to through 0.23.16" in block or "through 0.23.16" in block
+    assert "&lt;" not in block

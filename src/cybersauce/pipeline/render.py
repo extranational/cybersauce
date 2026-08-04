@@ -30,6 +30,29 @@ SECTION_FOR_KIND = {
 }
 
 
+# A '<' or '<=' introducing a version number, e.g. "marimo < 0.23.15",
+# "Edgenius versions <3.2.4.1", "Siemens <=V35.015". Requires a digit (after an
+# optional 'v') so tags, autolinks, and mrkdwn tokens are never touched.
+_VERSION_RANGE_RE = re.compile(r"<(=?)\s*(?=v?\d)", re.IGNORECASE)
+
+
+def normalize_version_ranges(text: str) -> str:
+    """Say version bounds in words instead of operators.
+
+    562 comparisons across the corpus come from CVE descriptions, and every
+    one of them has to survive two escaping layers — '&lt;' for Slack, then
+    '\\<' for MDX — where the second is done by an LLM that intermittently
+    forgets. Words carry the same meaning and pass through both untouched.
+
+    Exclusive '<' reads as "before"; inclusive '<=' as "through", matching how
+    advisories phrase an inclusive upper bound. Anything not followed by a
+    version number keeps its '<' and is escaped downstream as before.
+    """
+    return _VERSION_RANGE_RE.sub(
+        lambda m: "through " if m.group(1) else "before ", text
+    )
+
+
 def escape_mrkdwn(text: str) -> str:
     """Escape Slack mrkdwn control chars in untrusted-derived text so feed
     content can't inject links (<url|label>), mentions (<!channel>), or other
@@ -146,12 +169,12 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
 
     cves = " ".join(f"`{c}`" for c in cluster.cve_ids)
     prefix = "↑ UPDATE | " if cluster.is_update else ""
-    headline = escape_mrkdwn(_one_line(headline))
+    headline = escape_mrkdwn(normalize_version_ranges(_one_line(headline)))
     line1 = f"{prefix}{tier_emoji(cluster.impact)} {cluster.impact} | *{headline}*"
     if cves:
         line1 += f" {cves}"
 
-    body = [escape_mrkdwn(_one_line(b)) for b in body]
+    body = [escape_mrkdwn(normalize_version_ranges(_one_line(b))) for b in body]
     links = []
     # Source first: the primary document is the reason to read the digest
     # rather than the outlet. Coverage is the citation, not the headline act.
@@ -175,7 +198,7 @@ def source_backfill_line(headline: str, url: str) -> str:
 def one_liner(cluster: Cluster) -> str:
     row = _best_row(cluster)
     cve = f" `{cluster.cve_ids[0]}`" if cluster.cve_ids else ""
-    label = escape_mrkdwn(_one_line(cluster.label))
+    label = escape_mrkdwn(normalize_version_ranges(_one_line(cluster.label)))
     link = safe_url(row["link"])
     via = f"<{link}|{row['source']}>" if link else row["source"]
     return f"• *{label}* ({cluster.impact}){cve} — {via}"

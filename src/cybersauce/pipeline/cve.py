@@ -10,7 +10,7 @@ import httpx
 
 from cybersauce import store
 from cybersauce.models import Config
-from cybersauce.pipeline.render import escape_mrkdwn, safe_url
+from cybersauce.pipeline.render import escape_mrkdwn, normalize_version_ranges, safe_url
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
@@ -161,7 +161,9 @@ def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
             parts.append(escape_mrkdwn(f"{e.vendor} {e.product}".strip()))
         parts.append(f"CVSS {e.cvss if e.cvss is not None else '—'}")
         if e.title:
-            parts.append(escape_mrkdwn(" ".join(e.title.split())))
+            parts.append(
+                escape_mrkdwn(normalize_version_ranges(" ".join(e.title.split())))
+            )
         line = " — ".join(parts)
         if e.kev:
             line += " [KEV]"
