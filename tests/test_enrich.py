@@ -22,8 +22,37 @@ def test_fetch_readable_strips_html(tmp_path):
         return httpx.Response(200, headers={"content-type": "text/html"},
                               text="<html><body><h1>Advisory</h1><p>Patch now.</p></body></html>")
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    text = enrich.fetch_readable("https://vendor.test/adv", client, _config(tmp_path))
-    assert "Advisory" in text and "Patch now." in text and "<h1>" not in text
+    page = enrich.fetch_readable("https://vendor.test/adv", client, _config(tmp_path))
+    assert "Advisory" in page.text and "Patch now." in page.text and "<h1>" not in page.text
+
+
+def test_fetch_readable_recovers_anchor_hrefs(tmp_path):
+    """The bug this fixes: get_text() dropped every href."""
+    html = ("<p>Researchers at Acme Labs "
+            "<a href='https://vendor.example.com/advisory/VSA-2026-001'>published an advisory</a> "
+            "describing the flaw.</p>")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://outlet.test/story", client, _config(tmp_path))
+    assert [l.url for l in page.links] == ["https://vendor.example.com/advisory/VSA-2026-001"]
+    assert page.links[0].anchor == "published an advisory"
+    assert "Researchers at Acme Labs" in page.links[0].sentence
+
+
+def test_fetch_readable_resolves_relative_hrefs(tmp_path):
+    html = "<p>See <a href='/security/advisory'>the advisory</a> for detail.</p>"
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://vendor.test/blog/post", client, _config(tmp_path))
+    assert page.links[0].url == "https://vendor.test/security/advisory"
+
+
+def test_fetch_readable_skips_non_http_hrefs(tmp_path):
+    html = "<p><a href='mailto:x@y.test'>mail</a> <a href='#top'>top</a></p>"
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://vendor.test/a", client, _config(tmp_path))
+    assert page.links == []
 
 
 def test_fetch_readable_http_error_returns_none(tmp_path):
@@ -109,7 +138,7 @@ def test_enrich_cluster_llm_failure_returns_none(tmp_path, monkeypatch):
 
 def test_enrich_clusters_caps_per_section(tmp_path, monkeypatch):
     calls = []
-    def fake_enrich(cluster, config, client):
+    def fake_enrich(cluster, config, client, published=None):
         calls.append(cluster.label)
         return enrich.Enrichment(headline=cluster.label, tldr="s", bullets=[],
                                  best_coverage_url=None, original_source_url=None)
@@ -126,3 +155,79 @@ def test_enrich_clusters_caps_per_section(tmp_path, monkeypatch):
     out = enrich.enrich_clusters(breaches + research + under, cfg)
     assert calls == ["b0", "b1", "r0", "u0"]     # b2/b3 skipped: breach cap hit
     assert set(out) == {"b0", "b1", "r0", "u0"}
+
+
+def test_enrich_cluster_rejects_source_sharing_coverage_host(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "https://corp.test/story",
+                          "original_source_url": "https://corp.test/other"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+
+
+def test_enrich_cluster_falls_back_to_corroborated_candidate(tmp_path, monkeypatch):
+    """Model returned null but the article plainly attributed a source."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    html = ("<p>Claroty's report "
+            "<a href='https://web-assets.claroty.com/team82.pdf'>outlines steps</a> "
+            "for resilience.</p>")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "https://corp.test/story",
+                          "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://web-assets.claroty.com/team82.pdf"
+
+
+def test_enrich_cluster_applies_arxiv_rewrite_to_source(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "https://corp.test/story",
+                          "original_source_url": "https://arxiv.org/abs/2608.00150"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    cluster = _cluster()
+    cluster.rows[0]["summary"] = "paper at https://arxiv.org/abs/2608.00150"
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://arxiv.org/html/2608.00150v1"
+
+
+def test_enrich_cluster_passes_attributions_to_prompt(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    html = ("<p>Microsoft said in a report shared with CSN "
+            "<a href='https://microsoft.com/security/blog/captivecrunch'>that travelers are targeted</a>.</p>")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    captured = {}
+
+    def fake_synthesize(envelope, *a, **k):
+        captured["prompt"] = f"{envelope.system}\n{envelope.user}"
+        return json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                           "best_coverage_url": None, "original_source_url": None})
+
+    monkeypatch.setattr(enrich, "synthesize", fake_synthesize)
+    enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert "https://microsoft.com/security/blog/captivecrunch" in captured["prompt"]
+    assert "Microsoft said in a report shared with CSN" in captured["prompt"]
+
+
+def test_enrich_cluster_excludes_already_published_url(tmp_path, monkeypatch):
+    """The proven case: the SecurityWeek URL headlined 06:27 must not be
+    linkable by the 10:31 cluster."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "https://corp.test/story",
+                          "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client,
+                                   published={"https://corp.test/story"})
+    assert result.best_coverage_url is None

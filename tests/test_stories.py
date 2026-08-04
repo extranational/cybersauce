@@ -125,3 +125,30 @@ def test_candidates_for_matches_on_cve_id():
     ])
     got = stories.candidates_for([{"CVE-2026-4427"}], index, limit=10)
     assert [r["fingerprint"] for r in got] == ["some-vendor-advisory"]
+
+
+def test_record_published_records_links(tmp_path):
+    from cybersauce.pipeline.enrich import Enrichment
+    conn = store.connect(tmp_path)
+    cluster = Cluster(label="ivanti-epmm", impact=9, kind="cve", cve_ids=[],
+                      keys=[], rows=[])
+    enrichment = Enrichment(headline="h", tldr="t", bullets=[],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url="https://vendor.test/adv")
+    stories.record_published(conn, [cluster], {"ivanti-epmm": enrichment})
+    assert store.published_urls(conn) == {
+        "https://outlet.test/story", "https://vendor.test/adv"}
+    assert store.story_has_source(conn, stories.fingerprint("ivanti-epmm", [])) is True
+    conn.close()
+
+
+def test_record_published_without_enrichment_records_row_links(tmp_path):
+    conn = store.connect(tmp_path)
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/a",
+           "summary": "", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=9, kind="breach", cve_ids=[],
+                      keys=["k"], rows=[row])
+    stories.record_published(conn, [cluster])
+    assert store.published_urls(conn) == {"https://outlet.test/a"}
+    assert store.story_has_source(conn, stories.fingerprint("story", [])) is False
+    conn.close()

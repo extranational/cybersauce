@@ -33,7 +33,7 @@ curation:
   max_per_run: 10           # caps LLM spend per run
   history_days: 30          # candidate history window for metrics
   title_similarity: 0.6     # difflib ratio counted as story overlap
-  # model: openai/gpt-4.1   # optional override for verdict calls
+  model: deepseek/deepseek-v4-flash-0731   # optional override for verdict calls
 
 # MDX publishing to the site's digest feed (example.com/digests).
 # After each successful Slack post, a second LLM call converts the report to an
@@ -42,7 +42,7 @@ curation:
 mdx:
   enabled: true
   site_repo: ../site      # site checkout, relative to this repo's root
-  # model: openai/gpt-4.1   # optional override for the MDX call
+  model: z-ai/glm-5.2       # optional override for the MDX call
 
 # Ingestion security screen (raw -> vetted|quarantined). Flagged rows are
 # quarantined and reviewable via `cybersauce quarantine list/show/release`.
@@ -65,7 +65,7 @@ screen:
 # expensive enrichment (v0.3).
 triage:
   enabled: true
-  # model: openai/gpt-4.1-nano    # optional override; default = main model
+  model: openai/gpt-5.6-luna-pro  # optional override; default = main model
   batch_size: 50
   noise_warn_rate: 0.3            # per-source noise-rate warning threshold
   noise_warn_min_items: 10        # over trailing 7 days
@@ -86,9 +86,9 @@ publishing:
 # degrades to in-corpus links) + page fetches + one LLM summary call.
 enrichment:
   enabled: true
-  max_stories_per_section: 3   # full story blocks per digest section, by impact
+  max_stories_per_section: 6      # full story blocks per digest section, by impact
   max_fetches_per_story: 5
-  # model: openai/gpt-4.1         # optional override
+  model: openai/gpt-5.6-luna-pro  # optional override
   nvd_enabled: true
   nvd_max_per_run: 10
 

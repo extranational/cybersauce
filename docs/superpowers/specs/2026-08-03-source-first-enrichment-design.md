@@ -127,6 +127,21 @@ spaces, lowercase) and match against the registrable domain and path.
 This is the discriminator that replaces tiering: the article names its own
 source, and the domain confirms it.
 
+**Measured after implementation.** Run over the 911 corpus items carrying
+`raw_html`, 176 of which contain anchors: 40 candidates survive all three
+gates. Matching the entity anywhere in domain *or path* produced clear false
+positives — `May` → `oracle.com/security-alerts/cspumay2026.html` (a month),
+`Bomb` → `blog.calif.io/p/…-http2-bomb` (a common noun), and `TanStack` →
+`openai.com/index/our-response-to-the-tanstack-…` (the right vendor, a rival's
+URL). Restricting to a **registrable-domain** match leaves 23 candidates, all
+genuine: Microsoft → `msrc.microsoft.com`, Oracle → `oracle.com`, TanStack →
+`tanstack.com`, Snyk, StepSecurity, Symfony, Verizon, Talos, SonicWall.
+
+So corroboration has two strengths. A domain match is the only one trusted
+without review and is what the deterministic fallback may pick; a path-only
+match still ranks and still reaches the model as material, but never becomes a
+source on its own. Month names are excluded from entity extraction outright.
+
 ### R5 — entity recurrence, link on any mention
 
 Entity recurrence signals that a source exists; the link may sit in any sentence

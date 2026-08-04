@@ -36,7 +36,8 @@ def _default_pipeline(monkeypatch):
             for r in rows
         },
     )
-    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config: {})
+    monkeypatch.setattr(enrich_mod, "enrich_clusters",
+                        lambda clusters, config, published=None: {})
 
 
 def seed(conn, n=2):
@@ -485,7 +486,7 @@ def test_midtier_cve_never_enriched_breaking_cve_not_in_roundup(pipeline_env, mo
     enriched_with = []
     monkeypatch.setattr(
         enrich_mod, "enrich_clusters",
-        lambda clusters, config_: enriched_with.extend(clusters) or {},
+        lambda clusters, config_, published=None: enriched_with.extend(clusters) or {},
     )
     k_hot = _add_vetted(conn, 1, "KEV: CVE-2026-2222 — Acme VPN — RCE", "https://x.test/hot")
     k_mid = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
@@ -513,3 +514,126 @@ def test_all_placeholder_report_becomes_quiet(pipeline_env, monkeypatch):
     )
     assert report.run([], config, conn) == 0
     assert posted == []
+
+
+def test_published_url_not_relinked_across_runs(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    store.record_story_links(conn, "fp-old", [
+        ("https://www.securityweek.com/wp2shell-exploited/", "coverage")])
+    captured = {}
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        captured["published"] = published
+        return {}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k = _add_vetted(conn, 1, "WP2Shell exploited", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="wp2shell-followup", kind="exploit-activity")})
+    assert report.run([], config, conn) == 0
+    assert "https://www.securityweek.com/wp2shell-exploited" in captured["published"]
+
+
+def _enable_enrichment(config):
+    config.enrichment = {"enabled": True, "max_fetches_per_story": 1}
+    return config
+
+
+def test_suppressed_outlet_backfills_missing_source(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _enable_enrichment(config)
+    _publish_story(conn, "wp2shell-wordpress-preauth-rce")
+    fp = stories_mod.fingerprint("wp2shell-wordpress-preauth-rce", [])
+    store.record_story_links(conn, fp, [("https://outlet.test/a", "coverage")])
+
+    def fake_enrich_cluster(cluster, cfg, client, published=None):
+        return enrich_mod.Enrichment(
+            headline="WP2Shell exploited", tldr="t", bullets=[],
+            best_coverage_url="https://other.test/b",
+            original_source_url="https://vendor.test/advisory")
+
+    monkeypatch.setattr(enrich_mod, "enrich_cluster", fake_enrich_cluster)
+    k = _add_vetted(conn, 1, "WP2Shell coverage", "https://other.test/b")
+    k2 = _add_vetted(conn, 2, "Unrelated breach", "https://x.test/new")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=9, cluster="wp2shell-wordpress-preauth-rce",
+                        kind="exploit-activity"),
+        k2: TriageResult(impact=9, cluster="unrelated-breach", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert "Source for" in posted[0]
+    assert "https://vendor.test/advisory" in posted[0]
+    assert store.story_has_source(conn, fp) is True
+
+
+def test_no_backfill_when_story_already_has_source(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _enable_enrichment(config)
+    _publish_story(conn, "wp2shell-wordpress-preauth-rce")
+    fp = stories_mod.fingerprint("wp2shell-wordpress-preauth-rce", [])
+    store.record_story_links(conn, fp, [
+        ("https://outlet.test/a", "coverage"),
+        ("https://vendor.test/advisory", "original")])
+
+    def boom(*a, **k):
+        raise AssertionError("enrich_cluster must not run for a sourced story")
+
+    monkeypatch.setattr(enrich_mod, "enrich_cluster", boom)
+    k = _add_vetted(conn, 1, "WP2Shell coverage", "https://other.test/b")
+    k2 = _add_vetted(conn, 2, "Unrelated breach", "https://x.test/new")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=9, cluster="wp2shell-wordpress-preauth-rce",
+                        kind="exploit-activity"),
+        k2: TriageResult(impact=9, cluster="unrelated-breach", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert "Source for" not in posted[0]
+
+
+def test_run_summary_counts_source_coverage(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        return {c.label: enrich_mod.Enrichment(
+            headline="h", tldr="t", bullets=[],
+            best_coverage_url="https://outlet.test/a",
+            original_source_url=("https://vendor.test/adv" if c.label == "with" else None))
+            for c in clusters}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k1 = _add_vetted(conn, 1, "Story with source", "https://x.test/1")
+    k2 = _add_vetted(conn, 2, "Story without source", "https://x.test/2")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=9, cluster="with", kind="breach"),
+        k2: TriageResult(impact=9, cluster="without", kind="breach")})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["stories_with_source"] == 1
+    assert summary["stories_without_source"] == 1
+
+
+def test_run_summary_counts_fetch_failures(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        enrich_mod.FETCH_FAILURES.clear()
+        enrich_mod.FETCH_FAILURES["darkreading.com"] = 2
+        return {}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k = _add_vetted(conn, 1, "Blocked outlet story", "https://x.test/1")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="blocked", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert store.latest_run(conn, "report")["fetch_failures"] == {"darkreading.com": 2}
+
+
+def test_fetch_readable_records_failure_host(tmp_path):
+    enrich_mod.FETCH_FAILURES.clear()
+    import httpx as _httpx
+    client = _httpx.Client(transport=_httpx.MockTransport(
+        lambda r: _httpx.Response(403)))
+    cfg = Config(root=tmp_path, slack_channel="C", model="m", base_url="u",
+                 lookback_hours=6, timezone="UTC", nitter_enabled=False,
+                 nitter_instances=[], screen={"enabled": False})
+    assert enrich_mod.fetch_readable(
+        "https://www.darkreading.com/a/b", client, cfg) is None
+    assert enrich_mod.FETCH_FAILURES == {"darkreading.com": 1}

@@ -1,4 +1,5 @@
 """Standardized story block rendering (spec §6) and placeholder stripping."""
+from cybersauce.pipeline import render
 from cybersauce.pipeline.enrich import Enrichment
 from cybersauce.pipeline.render import (
     one_liner, story_block, strip_placeholder_sections, tier_emoji,
@@ -37,8 +38,8 @@ def test_story_block_enriched_exact_format():
     assert lines[2] == "• enterprise EPMM deployments"
     assert lines[3] == "• unauthenticated remote code execution"
     assert lines[4] == "• chained auth-bypass and RCE flaws"
-    assert lines[5] == ("📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
-                        " · 📄 <https://forums.ivanti.com/adv|Original: forums.ivanti.com>"
+    assert lines[5] == ("📄 <https://forums.ivanti.com/adv|Source: forums.ivanti.com>"
+                        " · 📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
                         " · 👁 via @vxunderground, r/blueteamsec (+1)")
 
 
@@ -54,7 +55,7 @@ def test_story_block_fallback_uses_corpus_link():
     lines = block.split("\n")
     assert "*Ivanti EPMM exploited*" in lines[0]
     assert "<https://corp.test/story|Coverage: corp.test>" in lines[2]
-    assert "Original:" not in block
+    assert "📄" not in block
 
 
 def test_one_liner():
@@ -158,7 +159,7 @@ def test_story_block_enriched_bad_urls_fall_back_or_drop():
                    original_source_url="javascript:x")
     block = story_block(_cluster(), e)
     assert "<https://corp.test/story|Coverage: corp.test>" in block
-    assert "Original:" not in block
+    assert "📄" not in block
     assert "javascript:" not in block and "data:text" not in block
 
 
@@ -187,3 +188,117 @@ def test_sanitize_links_neutralizes_injected_tokens():
     assert sanitize_links("<ftp://a.test/x|dl>") == "dl"
     # already-escaped text has no angle brackets to match — untouched
     assert sanitize_links("&lt;!channel&gt;") == "&lt;!channel&gt;"
+
+
+def test_story_block_leads_with_source_when_present():
+    from cybersauce.pipeline.enrich import Enrichment
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/story",
+           "summary": "s", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=9, kind="breach", cve_ids=[],
+                      keys=["k"], rows=[row])
+    enrichment = Enrichment(headline="Headline", tldr="What happened.", bullets=["b"],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url="https://vendor.test/advisory")
+    block = render.story_block(cluster, enrichment)
+    links = block.splitlines()[-1]
+    assert links.index("📄") < links.index("📎"), "source must precede coverage"
+    assert "Source: vendor.test" in links
+    assert "Coverage: outlet.test" in links
+
+
+def test_story_block_coverage_only_when_no_source():
+    from cybersauce.pipeline.enrich import Enrichment
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/story",
+           "summary": "s", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=9, kind="breach", cve_ids=[],
+                      keys=["k"], rows=[row])
+    enrichment = Enrichment(headline="Headline", tldr="What happened.", bullets=["b"],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url=None)
+    links = render.story_block(cluster, enrichment).splitlines()[-1]
+    assert "📄" not in links
+    assert "Coverage: outlet.test" in links
+
+
+def test_best_row_prefers_row_with_a_link():
+    rows = [
+        {"key": "a", "title": "no link", "link": "", "summary": "", "raw_html": "",
+         "source": "Aggregator"},
+        {"key": "b", "title": "has link", "link": "https://outlet.test/story",
+         "summary": "", "raw_html": "", "source": "Outlet"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    assert render._best_row(cluster)["key"] == "b"
+
+
+def test_best_row_falls_back_to_first_row():
+    rows = [
+        {"key": "a", "title": "first", "link": "https://a.test/1", "summary": "",
+         "raw_html": "", "source": "A"},
+        {"key": "b", "title": "second", "link": "https://b.test/2", "summary": "",
+         "raw_html": "", "source": "B"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    assert render._best_row(cluster)["key"] == "a"
+
+
+def test_source_backfill_line_format():
+    line = render.source_backfill_line("WP2Shell exploited", "https://vendor.test/adv")
+    assert line == "📄 Source for *WP2Shell exploited* — <https://vendor.test/adv|vendor.test>"
+
+
+def test_source_backfill_line_escapes_headline():
+    line = render.source_backfill_line("A <b> & C", "https://vendor.test/adv")
+    assert "&lt;b&gt;" in line and "&amp;" in line
+
+
+def test_source_backfill_line_drops_unsafe_url():
+    assert render.source_backfill_line("Story", "javascript:alert(1)") == ""
+
+
+# --- version ranges as words ----------------------------------------------
+# CVE descriptions carry 562 comparisons across the corpus ("marimo < 0.23.15",
+# "Siemens <=V35.015"). Rendering the operator as a word says the same thing,
+# reads better, and keeps '<' out of the MDX conversion entirely.
+
+def test_version_range_lt_becomes_before():
+    assert render.normalize_version_ranges("marimo < 0.23.15 is affected") == (
+        "marimo before 0.23.15 is affected")
+
+
+def test_version_range_lte_becomes_through():
+    assert render.normalize_version_ranges("Siemens <=V35.015") == (
+        "Siemens through V35.015")
+
+
+def test_version_range_handles_missing_space():
+    assert render.normalize_version_ranges("Edgenius versions <3.2.4.1") == (
+        "Edgenius versions before 3.2.4.1")
+
+
+def test_version_range_leaves_tags_alone():
+    """The 3 non-version cases in the corpus must keep their '<' so the
+    mrkdwn escape (and the MDX escape downstream) still sees them."""
+    for text in ("<script>alert(1)</script>", "a <Link> component", "<redacted>"):
+        assert render.normalize_version_ranges(text) == text
+
+
+def test_version_range_leaves_mrkdwn_tokens_alone():
+    for text in ("<!channel>", "<https://evil.test|click>"):
+        assert render.normalize_version_ranges(text) == text
+
+
+def test_story_block_renders_version_range_as_words():
+    row = {"key": "k", "title": "t", "link": "https://outlet.test/a",
+           "summary": "", "raw_html": "", "source": "Feed"}
+    cluster = Cluster(label="s", impact=9, kind="cve", cve_ids=[], keys=["k"], rows=[row])
+    e = Enrichment(headline="marimo < 0.23.15 leaks API keys", tldr="Affects marimo < 0.23.15.",
+                   bullets=["Update to <=0.23.16"], best_coverage_url=None,
+                   original_source_url=None)
+    block = render.story_block(cluster, e)
+    assert "marimo before 0.23.15 leaks API keys" in block
+    assert "Affects marimo before 0.23.15." in block
+    assert "Update to through 0.23.16" in block or "through 0.23.16" in block
+    assert "&lt;" not in block

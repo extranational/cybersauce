@@ -66,6 +66,50 @@ def test_story_upsert_index_prune(conn):
     assert store.story_index(conn) == []
 
 
+def test_record_story_links_normalizes_and_dedupes(conn):
+    """Ledger identity is dedupe.item_key's, not a second normalizer: case,
+    fragment, and trailing slash collapse."""
+    store.record_story_links(conn, "fp-1", [
+        ("https://Outlet.test/Story/#top", "coverage"),
+        ("https://outlet.test/story", "coverage"),
+    ])
+    assert store.published_urls(conn) == {"https://outlet.test/story"}
+
+
+def test_record_story_links_strips_tracking_params(conn):
+    store.record_story_links(conn, "fp-1", [
+        ("https://outlet.test/story?utm_source=rss", "coverage")])
+    assert store.published_urls(conn) == {"https://outlet.test/story"}
+
+
+def test_published_urls_spans_stories(conn):
+    store.record_story_links(conn, "fp-1", [("https://a.test/1", "coverage")])
+    store.record_story_links(conn, "fp-2", [("https://b.test/2", "original")])
+    assert store.published_urls(conn) == {"https://a.test/1", "https://b.test/2"}
+
+
+def test_story_has_source_only_for_original_role(conn):
+    store.record_story_links(conn, "fp-1", [("https://a.test/1", "coverage")])
+    assert store.story_has_source(conn, "fp-1") is False
+    store.record_story_links(conn, "fp-1", [("https://vendor.test/adv", "original")])
+    assert store.story_has_source(conn, "fp-1") is True
+
+
+def test_record_story_links_is_idempotent(conn):
+    for _ in range(3):
+        store.record_story_links(conn, "fp-1", [("https://a.test/1", "coverage")])
+    rows = conn.execute("SELECT COUNT(*) c FROM story_links").fetchone()
+    assert rows["c"] == 1
+
+
+def test_prune_story_links_drops_old_rows(conn):
+    store.record_story_links(conn, "fp-1", [("https://a.test/1", "coverage")])
+    conn.execute("UPDATE story_links SET first_published = '2020-01-01T00:00:00+00:00'")
+    conn.commit()
+    assert store.prune_story_links(conn, 7) == 1
+    assert store.published_urls(conn) == set()
+
+
 def test_kv_roundtrip(conn):
     assert store.kv_get(conn, "last_roundup_date") is None
     store.kv_set(conn, "last_roundup_date", "2026-07-17")

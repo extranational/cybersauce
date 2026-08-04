@@ -98,12 +98,40 @@ def strip_fences(text: str) -> str:
     return text.strip()
 
 
-def repair(text: str) -> str:
-    """Deterministic fixes for LLM slips that validate() would otherwise
-    reject. Currently: an over-long frontmatter title (the prompt's 70-char
-    instruction is routinely ignored for long enriched headlines) is cut at a
-    word boundary with trailing punctuation and dangling connectors dropped."""
+def _split_front_body(text: str) -> tuple[str, str] | None:
+    """(everything through the closing '---' line, body) or None when the
+    frontmatter delimiters are missing — validate() reports that separately."""
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---\n", 4)
+    if end == -1:
+        return None
+    return text[: end + 5], text[end + 5 :]
 
+
+def _escape_body(body: str) -> str:
+    r"""Escape the MDX control characters '<', '{' and '}' as '\<', '\{', '\}'.
+
+    Body only, never frontmatter: '\<' inside a YAML double-quoted scalar is a
+    scanner error, and MDX does not parse the frontmatter as MDX anyway.
+    """
+    body = _UNESCAPED_LT_RE.sub(r"\\<", body)
+    return _UNESCAPED_BRACE_RE.sub(lambda m: "\\" + m.group(0), body)
+
+
+def repair(text: str) -> str:
+    r"""Deterministic fixes for LLM slips that validate() would otherwise
+    reject.
+
+    1. An over-long frontmatter title (the prompt's 70-char instruction is
+       routinely ignored for long enriched headlines) is cut at a word
+       boundary with trailing punctuation and dangling connectors dropped.
+    2. Unescaped '<', '{' and '}' in the body are escaped. CVE descriptions
+       carry version comparisons ('marimo < 0.23.15') that reach the model as
+       '&lt;' and must come back as '\<'. Escaping is a mechanical
+       transformation, so it belongs in code — asking the model for it cost
+       10 discarded digests in 46 runs.
+    """
     def fit(match: re.Match) -> str:
         title = match.group(2)
         if len(title) <= TITLE_MAX:
@@ -113,7 +141,12 @@ def repair(text: str) -> str:
             cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:—–-")
         return f"{match.group(1)}{cut}{match.group(3)}"
 
-    return _TITLE_LINE_RE.sub(fit, text, count=1)
+    text = _TITLE_LINE_RE.sub(fit, text, count=1)
+    split = _split_front_body(text)
+    if split is None:
+        return text
+    front, body = split
+    return front + _escape_body(body)
 
 
 def filename_for(now: datetime) -> str:

@@ -7,36 +7,96 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from urllib.parse import urljoin
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from cybersauce.models import Config
-from cybersauce.pipeline import websearch
+from cybersauce.pipeline import sourcing, websearch
 from cybersauce.pipeline.synthesize import synthesize
 from cybersauce.pipeline.triage import Cluster
 from cybersauce.report_context import build_envelope
 from cybersauce.screen.heuristics import HeuristicScreener
 
 PAGE_CHARS = 8000
+MAX_LINKS_PER_PAGE = 60
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+
+# Per-run tally of hosts that refused a fetch. Some outlets block automated
+# requests outright (darkreading.com returns 403); those stories publish with
+# coverage only, and this keeps the miss visible instead of silent.
+FETCH_FAILURES: dict[str, int] = {}
 
 
 def extract_urls(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0).rstrip(".,;") for m in _URL_RE.finditer(text)))
 
 
-def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None:
+def _normalize(url: str) -> str:
+    """Match store.record_story_links' identity so the ledger lines up."""
+    from cybersauce.store import _normalize_url
+    return _normalize_url(url)
+
+
+@dataclass
+class Page:
+    text: str
+    links: list[sourcing.PageLink]
+
+
+def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLink]]:
+    """Readable text plus every outbound anchor, each tied to its sentence.
+
+    Built in one pass so an anchor's character offset maps back to the sentence
+    containing it — that sentence is what carries the attribution signal.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+
+    parts: list[str] = []
+    length = 0
+    pending: list[tuple[int, str, str]] = []  # (offset, url, anchor)
+    for element in soup.descendants:
+        if isinstance(element, NavigableString):
+            chunk = str(element).strip()
+            if chunk:
+                parts.append(chunk)
+                length += len(chunk) + 1
+        elif getattr(element, "name", None) == "a":
+            href = (element.get("href") or "").strip()
+            if href.lower().startswith(("http://", "https://")) or href.startswith("/"):
+                anchor = element.get_text(" ", strip=True)
+                pending.append((length, urljoin(base_url, href), anchor))
+
+    text = " ".join(parts)
+    spans = sourcing.split_sentences(text)
+    links: list[sourcing.PageLink] = []
+    for offset, url, anchor in pending[:MAX_LINKS_PER_PAGE]:
+        sentence = ""
+        for start, end, candidate in spans:
+            if start <= offset < end:
+                sentence = candidate
+                break
+        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence))
+    return text, links
+
+
+def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | None:
     """Fetched pages are transient (never stored as items) but still pass the
-    heuristic screen — a hard signal discards the page entirely."""
+    heuristic screen — a hard signal discards the page entirely, links included."""
     try:
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
     except Exception:
+        host = sourcing.registrable(url)
+        if host:
+            FETCH_FAILURES[host] = FETCH_FAILURES.get(host, 0) + 1
         return None
     if "html" not in resp.headers.get("content-type", "html"):
         return None
-    text = BeautifulSoup(resp.text, "html.parser").get_text(separator=" ", strip=True)
+    text, links = _text_and_links(resp.text, url)
     text = text[:PAGE_CHARS]
     try:
         result = HeuristicScreener(config.screen).scan({"content": text}, kind="enrichment_page")
@@ -44,7 +104,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None
             return None
     except Exception:
         return None  # screener crash: fail CLOSED for transient pages
-    return text
+    return Page(text=text, links=links)
 
 
 @dataclass
@@ -65,7 +125,8 @@ def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> 
 
 
 def enrich_cluster(
-    cluster: Cluster, config: Config, client: httpx.Client
+    cluster: Cluster, config: Config, client: httpx.Client,
+    published: set[str] | None = None,
 ) -> Enrichment | None:
     try:
         query = cluster.label.replace("-", " ")
@@ -74,27 +135,45 @@ def enrich_cluster(
         results = websearch.strip_paywalled(
             websearch.search(query, client), config.paywalled_domains
         )
+        # A URL an earlier digest already linked is not a candidate. valid_url()
+        # requires list membership, so dropping it here makes it unpickable.
+        published = published or set()
         candidates = [
             u for u in _candidate_urls(cluster, results)
             if not websearch.is_paywalled(u, config.paywalled_domains)
+            and _normalize(u) not in published
         ]
 
         max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
         pages: list[tuple[str, str]] = []
+        attributions: list[sourcing.SourceCandidate] = []
         for url in [r.url for r in results] + [
             u for u in candidates if u not in {r.url for r in results}
         ]:
             if len(pages) >= max_fetches:
                 break
-            text = fetch_readable(url, client, config)
-            if text:
-                pages.append((url, text))
+            page = fetch_readable(url, client, config)
+            if page:
+                pages.append((url, page.text))
+                for candidate in sourcing.source_candidates(url, page.links):
+                    if websearch.is_paywalled(candidate.url, config.paywalled_domains):
+                        continue
+                    if _normalize(candidate.url) in published:
+                        continue
+                    if candidate.url not in {a.url for a in attributions}:
+                        attributions.append(candidate)
                 # pages can reveal further citation links (e.g. vendor advisories)
-                for found in extract_urls(text):
-                    if found not in candidates and not websearch.is_paywalled(
-                        found, config.paywalled_domains
-                    ):
+                for found in extract_urls(page.text) + [l.url for l in page.links]:
+                    if (found not in candidates
+                            and not websearch.is_paywalled(found, config.paywalled_domains)
+                            and _normalize(found) not in published):
                         candidates.append(found)
+
+        # Attributed links are candidates in their own right: the model may only
+        # choose URLs from this list.
+        for candidate in attributions:
+            if candidate.url not in candidates:
+                candidates.append(candidate.url)
 
         material_parts = [
             f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
@@ -103,6 +182,12 @@ def enrich_cluster(
         material_parts += [f"[search result] {r.title} ({r.url}): {r.snippet}" for r in results]
         material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
 
+        attribution_lines = "\n".join(
+            f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
+            + (f"\n  names: {c.entity}" if c.corroborated else "")
+            for c in attributions
+        ) or "(none)"
+
         template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
         envelope = build_envelope(
             template,
@@ -110,9 +195,10 @@ def enrich_cluster(
                 "label": cluster.label,
                 "cve_ids": ", ".join(cluster.cve_ids) or "none",
                 "candidate_urls": "\n".join(candidates) or "(none)",
+                "attributions": attribution_lines,
                 "material": "\n\n".join(material_parts),
             },
-            untrusted={"material"},
+            untrusted={"material", "attributions"},
         )
         raw = synthesize(envelope, config, model=config.enrichment.get("model"), max_tokens=1000)
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
@@ -129,12 +215,33 @@ def enrich_cluster(
             b.strip() for b in (raw_bullets if isinstance(raw_bullets, list) else [])
             if isinstance(b, str) and b.strip()
         ]
+
+        coverage = valid_url(parsed.get("best_coverage_url"))
+        original = valid_url(parsed.get("original_source_url"))
+        # A "source" on the same site as the coverage is the outlet citing
+        # itself, not a primary document.
+        if original and coverage and sourcing.same_site(original, coverage):
+            original = None
+        # The model declined but the article named a source outright: take it.
+        # Only a domain match qualifies — a path-only match is too loose to
+        # publish unreviewed (it fires on a vendor's name in a rival's slug).
+        if original is None:
+            for candidate in attributions:
+                if candidate.domain_match and not (
+                    coverage and sourcing.same_site(candidate.url, coverage)
+                ):
+                    original = candidate.url
+                    break
+        page_links = [l for _, text in pages for l in extract_urls(text)]
+        if original:
+            original = sourcing.rewrite_url(original, page_links)
+
         return Enrichment(
             headline=headline.strip(),
             tldr=tldr.strip(),
             bullets=bullets,
-            best_coverage_url=valid_url(parsed.get("best_coverage_url")),
-            original_source_url=valid_url(parsed.get("original_source_url")),
+            best_coverage_url=coverage,
+            original_source_url=original,
         )
     except Exception as e:
         print(f"enrich: {cluster.label} failed ({e}); falling back")
@@ -148,7 +255,10 @@ def _section_key(cluster: Cluster) -> str:
     return "under-reported" if cluster.low_coverage else cluster.kind
 
 
-def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrichment]:
+def enrich_clusters(
+    clusters: list[Cluster], config: Config, published: set[str] | None = None
+) -> dict[str, Enrichment]:
+    FETCH_FAILURES.clear()
     if not config.enrichment.get("enabled", True):
         return {}
     per_section = int(config.enrichment.get("max_stories_per_section", 3))
@@ -160,7 +270,7 @@ def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrich
             section = _section_key(cluster)
             if taken.get(section, 0) >= per_section:
                 continue
-            result = enrich_cluster(cluster, config, client)
+            result = enrich_cluster(cluster, config, client, published)
             if result is not None:
                 out[cluster.label] = result
                 taken[section] = taken.get(section, 0) + 1
