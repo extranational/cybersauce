@@ -181,3 +181,38 @@ def test_source_candidates_dedupes_repeated_urls():
         _link(url, "here", "According to Claroty, exposure is wide."),
     ]
     assert len(sourcing.source_candidates(article, links)) == 1
+
+
+# --- R4 hardening: measured against the corpus, path-only matches produce
+# false positives ("May" -> oracle.com/...cspumay2026.html) that must not
+# reach the deterministic fallback.
+
+def test_corroborates_domain_requires_domain_not_path():
+    assert sourcing.corroborates_domain(
+        "Claroty", "https://web-assets.claroty.com/r.pdf") is True
+    # path-only match: real corroboration for ranking, not for the fallback
+    assert sourcing.corroborates_domain(
+        "Volexity", "https://github.com/volexity/threat-intel") is False
+    assert sourcing.corroborates("Volexity",
+                                 "https://github.com/volexity/threat-intel") is True
+
+
+def test_entities_drops_month_names():
+    """Corpus FP: 'May' matched oracle.com/security-alerts/cspumay2026.html."""
+    assert "May" not in sourcing.entities(
+        "Oracle published its May 2026 critical patch update, according to a report.")
+
+
+def test_source_candidates_marks_domain_match():
+    article = "https://outlet.test/story"
+    links = [
+        sourcing.PageLink("https://openai.com/index/our-response-to-tanstack",
+                          "response", "TanStack's report outlines the compromise."),
+        sourcing.PageLink("https://tanstack.com/blog/npm-postmortem",
+                          "postmortem", "TanStack's report outlines the compromise."),
+    ]
+    got = sourcing.source_candidates(article, links)
+    # the org's own domain outranks its name appearing in someone else's path
+    assert got[0].url == "https://tanstack.com/blog/npm-postmortem"
+    assert got[0].domain_match is True
+    assert got[1].domain_match is False and got[1].corroborated is True

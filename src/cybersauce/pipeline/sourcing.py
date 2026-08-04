@@ -99,6 +99,11 @@ _ENTITY_STOP = {
     "in", "its", "their", "this", "that", "said", "wrote", "published",
     "disclosed", "detailed", "documented", "reported", "new", "it", "he",
     "she", "they", "we", "but", "and", "however", "meanwhile", "later",
+    # Month names: capitalized, never the reporting organization, and short
+    # enough to hit incidentally in a path ("May" matched
+    # oracle.com/security-alerts/cspumay2026.html across the corpus).
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
 }
 
 
@@ -121,12 +126,32 @@ def entities(sentence: str) -> list[str]:
     return out
 
 
+def corroborates_domain(entity: str, url: str) -> bool:
+    """True when the named organization owns the URL's registrable domain.
+
+    The strong form of corroboration, and the only one trusted without the
+    LLM: all four verified corpus examples match this way (Claroty ->
+    claroty.com, Jesta -> jesta.ai, OpenSource Malware ->
+    opensourcemalware.com, Microsoft -> microsoft.com).
+    """
+    name = _squash(entity)
+    if len(name) < 3:
+        return False
+    return name in _squash(registrable(url))
+
+
 def corroborates(entity: str, url: str) -> bool:
     """True when the named organization appears in the URL's domain or path.
 
     This is what replaces domain tiering: the article names its own source and
     the URL confirms it. Claroty -> claroty.com, Jesta -> jesta.ai,
     OpenSource Malware -> opensourcemalware.com, Volexity -> github.com/volexity.
+
+    The path arm has a measurable false-positive rate — across the corpus it
+    matched a vendor's name inside a *competitor's* URL slug
+    (TanStack -> openai.com/index/our-response-to-the-tanstack-...). It is
+    kept for ranking and for the model's consideration; corroborates_domain
+    is what gates any automatic choice.
     """
     name = _squash(entity)
     if len(name) < 3:
@@ -173,6 +198,7 @@ class SourceCandidate:
     sentence: str
     entity: str
     corroborated: bool
+    domain_match: bool = False
 
 
 def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCandidate]:
@@ -187,6 +213,10 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
     Gate 3 ranks rather than excludes: a source can be named in an earlier
     sentence than the one carrying the link, so an uncorroborated attributed
     link is still worth showing the model.
+
+    Ranking within gate 3 puts a domain match above a path-only match, because
+    an organization's own domain is far better evidence than its name turning
+    up in someone else's URL slug.
     """
     out: list[SourceCandidate] = []
     seen: set[str] = set()
@@ -198,13 +228,17 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
         if link.url in seen:
             continue
         seen.add(link.url)
-        entity, corroborated = "", False
+        entity, corroborated, domain_match = "", False, False
         for name in entities(link.sentence):
-            if corroborates(name, link.url):
-                entity, corroborated = name, True
+            if corroborates_domain(name, link.url):
+                entity, corroborated, domain_match = name, True, True
                 break
+            if corroborates(name, link.url) and not corroborated:
+                entity, corroborated = name, True  # keep looking for a domain hit
         out.append(SourceCandidate(url=link.url, anchor=link.anchor,
                                    sentence=link.sentence, entity=entity,
-                                   corroborated=corroborated))
-    out.sort(key=lambda c: not c.corroborated)  # corroborated first, stable
+                                   corroborated=corroborated,
+                                   domain_match=domain_match))
+    # domain match, then any corroboration, then the rest — stable within ties
+    out.sort(key=lambda c: (not c.domain_match, not c.corroborated))
     return out

@@ -223,9 +223,11 @@ def enrich_cluster(
         if original and coverage and sourcing.same_site(original, coverage):
             original = None
         # The model declined but the article named a source outright: take it.
+        # Only a domain match qualifies — a path-only match is too loose to
+        # publish unreviewed (it fires on a vendor's name in a rival's slug).
         if original is None:
             for candidate in attributions:
-                if candidate.corroborated and not (
+                if candidate.domain_match and not (
                     coverage and sourcing.same_site(candidate.url, coverage)
                 ):
                     original = candidate.url
