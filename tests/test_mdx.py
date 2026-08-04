@@ -256,3 +256,46 @@ def test_repair_fits_overlong_title_at_word_boundary():
 
 def test_repair_leaves_short_title_and_top_stories_untouched():
     assert mdx.repair(GOOD_MDX) == GOOD_MDX
+
+
+# --- repair: deterministic escaping of MDX control chars in the body -------
+# CVE descriptions routinely carry version comparisons ("marimo < 0.23.15").
+# escape_mrkdwn renders those as '&lt;' for Slack, and the MDX model is asked
+# to re-escape them as '\<'. It complies most of the time; across 46 recorded
+# runs it slipped 10 times, and each slip discarded the whole digest. Escaping
+# is mechanical, so code does it rather than the model.
+
+def test_repair_escapes_unescaped_lt_in_body():
+    broken = swap("Patch now.", "Affects marimo < 0.23.15. Patch now.")
+    assert "unescaped '<'" in errors_of(broken)
+    assert check(mdx.repair(broken))
+
+
+def test_repair_escapes_unescaped_braces_in_body():
+    broken = swap("Patch now.", "Set {debug} to false. Patch now.")
+    assert "unescaped brace" in errors_of(broken)
+    assert check(mdx.repair(broken))
+
+
+def test_repair_never_escapes_frontmatter():
+    r"""'\<' inside a YAML double-quoted scalar is a scanner error, so the
+    frontmatter must be left exactly as-is."""
+    text = swap('excerpt: "A CVSS 9.8 unauthenticated RCE in WidgetServer headlines this run."',
+                'excerpt: "Affects marimo < 0.23.15 and similar builds."')
+    repaired = mdx.repair(text)
+    assert 'excerpt: "Affects marimo < 0.23.15 and similar builds."' in repaired
+    assert check(repaired)
+
+
+def test_repair_does_not_double_escape():
+    already = swap("Patch now.", r"Affects marimo \< 0.23.15. Patch now.")
+    assert mdx.repair(already) == already
+    assert check(already)
+
+
+def test_repair_still_fits_overlong_title_alongside_escaping():
+    long_title = "Critical Remote Code Execution Chain Discovered in WidgetServer Core Affecting Many Versions"
+    text = swap('title: "Critical RCE in WidgetServer"\n', f'title: "{long_title}"\n')
+    text = text.replace("Patch now.", "Affects marimo < 0.23.15. Patch now.")
+    out = check(mdx.repair(text))
+    assert r"marimo \< 0.23.15" in out
