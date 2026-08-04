@@ -142,10 +142,26 @@ def _run_locked(
         return EXIT_OK
 
     # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
+    published_urls = store.published_urls(conn)
     block_candidates = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
-    enrichments = enrich.enrich_clusters(
-        block_candidates, config, store.published_urls(conn)
-    )
+    enrichments = enrich.enrich_clusters(block_candidates, config, published_urls)
+
+    # A suppressed outlet is still worth reading for one thing: a primary
+    # document the published story never got. Enrich just that cluster, take
+    # the source, and emit a single line instead of republishing the story.
+    backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
+    if not dry_run and config.enrichment.get("enabled", True):
+        with httpx.Client(follow_redirects=True,
+                          headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
+            for cluster in verdict.duplicates:
+                fp = stories.match_published(
+                    cluster.label, cluster.cve_ids, story_rows, threshold)
+                if fp is None or store.story_has_source(conn, fp):
+                    continue
+                found = enrich.enrich_cluster(cluster, config, client, published_urls)
+                if found is None or not found.original_source_url:
+                    continue
+                backfills.append((fp, found.headline, found.original_source_url))
 
     # -- CVE roundup --------------------------------------------------------
     all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
@@ -164,6 +180,11 @@ def _run_locked(
         render.section_tag(c.kind, c.low_coverage) + " " + render.one_liner(c)
         for c in verdict.midtier
         if c.label not in enriched_labels and c.kind != "cve"
+    ]
+    one_liners += [
+        render.section_tag("advisory", False) + " " + line
+        for line in (render.source_backfill_line(h, u) for _, h, u in backfills)
+        if line
     ]
 
     enabled_count = sum(
@@ -239,6 +260,8 @@ def _run_locked(
         print(f"posted {posted} message(s) to {config.slack_channel}")
         mdx_file, mdx_error = _publish_mdx(report, config, now)
         stories.record_published(conn, publish_list, enrichments)
+        for fp, _headline, url in backfills:
+            store.record_story_links(conn, fp, [(url, "original")])
         store.prune_stories(conn, config.stories_retention_days)
         store.prune_story_links(conn, config.stories_retention_days)
 

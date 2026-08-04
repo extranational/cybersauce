@@ -163,6 +163,15 @@ def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
     return "\n".join([line1, *body, " · ".join(links)])
 
 
+def source_backfill_line(headline: str, url: str) -> str:
+    """One line attaching a newly found primary document to a story already
+    published. Deliberately not a story block: the reader has seen the summary,
+    what they are missing is the source."""
+    safe = safe_url(url)
+    label = escape_mrkdwn(_one_line(headline))
+    return f"📄 Source for *{label}* — <{safe}|{_host(safe)}>" if safe else ""
+
+
 def one_liner(cluster: Cluster) -> str:
     row = _best_row(cluster)
     cve = f" `{cluster.cve_ids[0]}`" if cluster.cve_ids else ""

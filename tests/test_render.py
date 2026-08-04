@@ -242,3 +242,17 @@ def test_best_row_falls_back_to_first_row():
     cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
                       keys=["a", "b"], rows=rows)
     assert render._best_row(cluster)["key"] == "a"
+
+
+def test_source_backfill_line_format():
+    line = render.source_backfill_line("WP2Shell exploited", "https://vendor.test/adv")
+    assert line == "📄 Source for *WP2Shell exploited* — <https://vendor.test/adv|vendor.test>"
+
+
+def test_source_backfill_line_escapes_headline():
+    line = render.source_backfill_line("A <b> & C", "https://vendor.test/adv")
+    assert "&lt;b&gt;" in line and "&amp;" in line
+
+
+def test_source_backfill_line_drops_unsafe_url():
+    assert render.source_backfill_line("Story", "javascript:alert(1)") == ""

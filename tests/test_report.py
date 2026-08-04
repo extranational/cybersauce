@@ -532,3 +532,57 @@ def test_published_url_not_relinked_across_runs(pipeline_env, monkeypatch):
         impact=9, cluster="wp2shell-followup", kind="exploit-activity")})
     assert report.run([], config, conn) == 0
     assert "https://www.securityweek.com/wp2shell-exploited" in captured["published"]
+
+
+def _enable_enrichment(config):
+    config.enrichment = {"enabled": True, "max_fetches_per_story": 1}
+    return config
+
+
+def test_suppressed_outlet_backfills_missing_source(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _enable_enrichment(config)
+    _publish_story(conn, "wp2shell-wordpress-preauth-rce")
+    fp = stories_mod.fingerprint("wp2shell-wordpress-preauth-rce", [])
+    store.record_story_links(conn, fp, [("https://outlet.test/a", "coverage")])
+
+    def fake_enrich_cluster(cluster, cfg, client, published=None):
+        return enrich_mod.Enrichment(
+            headline="WP2Shell exploited", tldr="t", bullets=[],
+            best_coverage_url="https://other.test/b",
+            original_source_url="https://vendor.test/advisory")
+
+    monkeypatch.setattr(enrich_mod, "enrich_cluster", fake_enrich_cluster)
+    k = _add_vetted(conn, 1, "WP2Shell coverage", "https://other.test/b")
+    k2 = _add_vetted(conn, 2, "Unrelated breach", "https://x.test/new")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=9, cluster="wp2shell-wordpress-preauth-rce",
+                        kind="exploit-activity"),
+        k2: TriageResult(impact=9, cluster="unrelated-breach", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert "Source for" in posted[0]
+    assert "https://vendor.test/advisory" in posted[0]
+    assert store.story_has_source(conn, fp) is True
+
+
+def test_no_backfill_when_story_already_has_source(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _enable_enrichment(config)
+    _publish_story(conn, "wp2shell-wordpress-preauth-rce")
+    fp = stories_mod.fingerprint("wp2shell-wordpress-preauth-rce", [])
+    store.record_story_links(conn, fp, [
+        ("https://outlet.test/a", "coverage"),
+        ("https://vendor.test/advisory", "original")])
+
+    def boom(*a, **k):
+        raise AssertionError("enrich_cluster must not run for a sourced story")
+
+    monkeypatch.setattr(enrich_mod, "enrich_cluster", boom)
+    k = _add_vetted(conn, 1, "WP2Shell coverage", "https://other.test/b")
+    k2 = _add_vetted(conn, 2, "Unrelated breach", "https://x.test/new")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=9, cluster="wp2shell-wordpress-preauth-rce",
+                        kind="exploit-activity"),
+        k2: TriageResult(impact=9, cluster="unrelated-breach", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert "Source for" not in posted[0]
