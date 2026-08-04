@@ -13,6 +13,7 @@ configured news feeds and a legitimate primary source.
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import urlparse
 
 # Multi-part public suffixes common enough to matter here. Not exhaustive: a
@@ -42,3 +43,47 @@ def same_site(a: str, b: str) -> bool:
     """True when both URLs share a registrable domain."""
     ra, rb = registrable(a), registrable(b)
     return bool(ra) and ra == rb
+
+
+# Attribution constructions, all observed in real coverage. Kept deliberately
+# broad — this is a recall filter; the off-host test and entity corroboration
+# supply the precision, and the LLM makes the final call.
+_ATTRIBUTION_RE = re.compile(
+    r"""
+    according\ to
+  | said\ in\ a\ (?:report|blog\ post|statement|post)
+  | (?:shared|provided)\ with
+  | [’']s\ (?:report|research|analysis|advisory|blog\ post|write-up)\b
+  | (?:analysts|researchers|engineers)\ at\b
+  | (?:published|disclosed|detailed|documented|reported)\ (?:today|yesterday|this\ week|by|in)\b
+  | wrote\ in\ a\b
+  | in\ (?:a|its|their)\ (?:new\ )?(?:report|advisory|analysis|write-up|blog\ post)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
+
+
+def is_attribution(sentence: str) -> bool:
+    """True when the sentence credits reporting to an outside party."""
+    return bool(sentence) and bool(_ATTRIBUTION_RE.search(sentence))
+
+
+def split_sentences(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, sentence) spans. Offsets index into `text` unchanged, so a
+    link's character offset can be mapped back to its containing sentence."""
+    spans: list[tuple[int, int, str]] = []
+    start = 0
+    for match in _SENTENCE_END_RE.finditer(text):
+        end = match.end()
+        sentence = text[start:end].strip()
+        if sentence:
+            offset = start + (len(text[start:end]) - len(text[start:end].lstrip()))
+            spans.append((offset, end, sentence))
+        start = end
+    tail = text[start:].strip()
+    if tail:
+        offset = start + (len(text[start:]) - len(text[start:].lstrip()))
+        spans.append((offset, len(text), tail))
+    return spans
