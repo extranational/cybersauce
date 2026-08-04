@@ -91,3 +91,26 @@ def test_entities_skips_sentence_initial_stopwords():
     got = sourcing.entities("According to new research from Claroty, exposure is wide.")
     assert "Claroty" in got
     assert "According" not in got
+
+
+def test_rewrite_arxiv_abs_prefers_discovered_html_link():
+    links = ["https://arxiv.org/pdf/2608.00150",
+             "https://arxiv.org/html/2608.00150v1"]
+    assert sourcing.rewrite_url("https://arxiv.org/abs/2608.00150", links) == (
+        "https://arxiv.org/html/2608.00150v1")
+
+
+def test_rewrite_arxiv_abs_falls_back_to_v1():
+    assert sourcing.rewrite_url("https://arxiv.org/abs/2608.00150") == (
+        "https://arxiv.org/html/2608.00150v1")
+
+
+def test_rewrite_arxiv_never_returns_pdf():
+    links = ["https://arxiv.org/pdf/2608.00150"]
+    assert sourcing.rewrite_url("https://arxiv.org/abs/2608.00150", links).endswith(
+        "/html/2608.00150v1")
+
+
+def test_rewrite_leaves_other_urls_alone():
+    url = "https://jesta.ai/blog/darkreasoning"
+    assert sourcing.rewrite_url(url) == url

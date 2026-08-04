@@ -134,3 +134,24 @@ def corroborates(entity: str, url: str) -> bool:
     domain = _squash(registrable(url))
     path = _squash(parsed.path)
     return name in domain or name in path
+
+
+_ARXIV_ABS_RE = re.compile(r"^https?://(?:www\.)?arxiv\.org/abs/(?P<id>\d{4}\.\d{4,5})")
+
+
+def rewrite_url(url: str, page_links: list[str] | None = None) -> str:
+    """Per-source canonicalization, applied before a URL is published.
+
+    arXiv: an /abs/ landing page is a stub. The readable artifact is the
+    "HTML (experimental)" link in the "Access Paper:" section — never the PDF.
+    Prefer the versioned link actually present on the page; fall back to v1.
+    """
+    match = _ARXIV_ABS_RE.match(url)
+    if not match:
+        return url
+    paper_id = match.group("id")
+    wanted = re.compile(rf"^https?://(?:www\.)?arxiv\.org/html/{re.escape(paper_id)}v\d+$")
+    for link in page_links or []:
+        if wanted.match(link):
+            return link
+    return f"https://arxiv.org/html/{paper_id}v1"
