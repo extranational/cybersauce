@@ -7,18 +7,20 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from urllib.parse import urljoin
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from cybersauce.models import Config
-from cybersauce.pipeline import websearch
+from cybersauce.pipeline import sourcing, websearch
 from cybersauce.pipeline.synthesize import synthesize
 from cybersauce.pipeline.triage import Cluster
 from cybersauce.report_context import build_envelope
 from cybersauce.screen.heuristics import HeuristicScreener
 
 PAGE_CHARS = 8000
+MAX_LINKS_PER_PAGE = 60
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
 
@@ -26,9 +28,53 @@ def extract_urls(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0).rstrip(".,;") for m in _URL_RE.finditer(text)))
 
 
-def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None:
+@dataclass
+class Page:
+    text: str
+    links: list[sourcing.PageLink]
+
+
+def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLink]]:
+    """Readable text plus every outbound anchor, each tied to its sentence.
+
+    Built in one pass so an anchor's character offset maps back to the sentence
+    containing it — that sentence is what carries the attribution signal.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+
+    parts: list[str] = []
+    length = 0
+    pending: list[tuple[int, str, str]] = []  # (offset, url, anchor)
+    for element in soup.descendants:
+        if isinstance(element, NavigableString):
+            chunk = str(element).strip()
+            if chunk:
+                parts.append(chunk)
+                length += len(chunk) + 1
+        elif getattr(element, "name", None) == "a":
+            href = (element.get("href") or "").strip()
+            if href.lower().startswith(("http://", "https://")) or href.startswith("/"):
+                anchor = element.get_text(" ", strip=True)
+                pending.append((length, urljoin(base_url, href), anchor))
+
+    text = " ".join(parts)
+    spans = sourcing.split_sentences(text)
+    links: list[sourcing.PageLink] = []
+    for offset, url, anchor in pending[:MAX_LINKS_PER_PAGE]:
+        sentence = ""
+        for start, end, candidate in spans:
+            if start <= offset < end:
+                sentence = candidate
+                break
+        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence))
+    return text, links
+
+
+def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | None:
     """Fetched pages are transient (never stored as items) but still pass the
-    heuristic screen — a hard signal discards the page entirely."""
+    heuristic screen — a hard signal discards the page entirely, links included."""
     try:
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
@@ -36,7 +82,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None
         return None
     if "html" not in resp.headers.get("content-type", "html"):
         return None
-    text = BeautifulSoup(resp.text, "html.parser").get_text(separator=" ", strip=True)
+    text, links = _text_and_links(resp.text, url)
     text = text[:PAGE_CHARS]
     try:
         result = HeuristicScreener(config.screen).scan({"content": text}, kind="enrichment_page")
@@ -44,7 +90,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> str | None
             return None
     except Exception:
         return None  # screener crash: fail CLOSED for transient pages
-    return text
+    return Page(text=text, links=links)
 
 
 @dataclass
@@ -86,11 +132,11 @@ def enrich_cluster(
         ]:
             if len(pages) >= max_fetches:
                 break
-            text = fetch_readable(url, client, config)
-            if text:
-                pages.append((url, text))
+            page = fetch_readable(url, client, config)
+            if page:
+                pages.append((url, page.text))
                 # pages can reveal further citation links (e.g. vendor advisories)
-                for found in extract_urls(text):
+                for found in extract_urls(page.text) + [l.url for l in page.links]:
                     if found not in candidates and not websearch.is_paywalled(
                         found, config.paywalled_domains
                     ):

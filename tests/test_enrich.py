@@ -22,8 +22,37 @@ def test_fetch_readable_strips_html(tmp_path):
         return httpx.Response(200, headers={"content-type": "text/html"},
                               text="<html><body><h1>Advisory</h1><p>Patch now.</p></body></html>")
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    text = enrich.fetch_readable("https://vendor.test/adv", client, _config(tmp_path))
-    assert "Advisory" in text and "Patch now." in text and "<h1>" not in text
+    page = enrich.fetch_readable("https://vendor.test/adv", client, _config(tmp_path))
+    assert "Advisory" in page.text and "Patch now." in page.text and "<h1>" not in page.text
+
+
+def test_fetch_readable_recovers_anchor_hrefs(tmp_path):
+    """The bug this fixes: get_text() dropped every href."""
+    html = ("<p>Researchers at Acme Labs "
+            "<a href='https://vendor.example.com/advisory/VSA-2026-001'>published an advisory</a> "
+            "describing the flaw.</p>")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://outlet.test/story", client, _config(tmp_path))
+    assert [l.url for l in page.links] == ["https://vendor.example.com/advisory/VSA-2026-001"]
+    assert page.links[0].anchor == "published an advisory"
+    assert "Researchers at Acme Labs" in page.links[0].sentence
+
+
+def test_fetch_readable_resolves_relative_hrefs(tmp_path):
+    html = "<p>See <a href='/security/advisory'>the advisory</a> for detail.</p>"
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://vendor.test/blog/post", client, _config(tmp_path))
+    assert page.links[0].url == "https://vendor.test/security/advisory"
+
+
+def test_fetch_readable_skips_non_http_hrefs(tmp_path):
+    html = "<p><a href='mailto:x@y.test'>mail</a> <a href='#top'>top</a></p>"
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text=html)))
+    page = enrich.fetch_readable("https://vendor.test/a", client, _config(tmp_path))
+    assert page.links == []
 
 
 def test_fetch_readable_http_error_returns_none(tmp_path):
