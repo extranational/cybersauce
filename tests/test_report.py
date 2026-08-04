@@ -586,3 +586,54 @@ def test_no_backfill_when_story_already_has_source(pipeline_env, monkeypatch):
         k2: TriageResult(impact=9, cluster="unrelated-breach", kind="breach")})
     assert report.run([], config, conn) == 0
     assert "Source for" not in posted[0]
+
+
+def test_run_summary_counts_source_coverage(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        return {c.label: enrich_mod.Enrichment(
+            headline="h", tldr="t", bullets=[],
+            best_coverage_url="https://outlet.test/a",
+            original_source_url=("https://vendor.test/adv" if c.label == "with" else None))
+            for c in clusters}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k1 = _add_vetted(conn, 1, "Story with source", "https://x.test/1")
+    k2 = _add_vetted(conn, 2, "Story without source", "https://x.test/2")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=9, cluster="with", kind="breach"),
+        k2: TriageResult(impact=9, cluster="without", kind="breach")})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["stories_with_source"] == 1
+    assert summary["stories_without_source"] == 1
+
+
+def test_run_summary_counts_fetch_failures(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        enrich_mod.FETCH_FAILURES.clear()
+        enrich_mod.FETCH_FAILURES["darkreading.com"] = 2
+        return {}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k = _add_vetted(conn, 1, "Blocked outlet story", "https://x.test/1")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="blocked", kind="breach")})
+    assert report.run([], config, conn) == 0
+    assert store.latest_run(conn, "report")["fetch_failures"] == {"darkreading.com": 2}
+
+
+def test_fetch_readable_records_failure_host(tmp_path):
+    enrich_mod.FETCH_FAILURES.clear()
+    import httpx as _httpx
+    client = _httpx.Client(transport=_httpx.MockTransport(
+        lambda r: _httpx.Response(403)))
+    cfg = Config(root=tmp_path, slack_channel="C", model="m", base_url="u",
+                 lookback_hours=6, timezone="UTC", nitter_enabled=False,
+                 nitter_instances=[], screen={"enabled": False})
+    assert enrich_mod.fetch_readable(
+        "https://www.darkreading.com/a/b", client, cfg) is None
+    assert enrich_mod.FETCH_FAILURES == {"darkreading.com": 1}

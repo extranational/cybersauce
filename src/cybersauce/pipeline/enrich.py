@@ -23,6 +23,11 @@ PAGE_CHARS = 8000
 MAX_LINKS_PER_PAGE = 60
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
+# Per-run tally of hosts that refused a fetch. Some outlets block automated
+# requests outright (darkreading.com returns 403); those stories publish with
+# coverage only, and this keeps the miss visible instead of silent.
+FETCH_FAILURES: dict[str, int] = {}
+
 
 def extract_urls(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0).rstrip(".,;") for m in _URL_RE.finditer(text)))
@@ -85,6 +90,9 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
     except Exception:
+        host = sourcing.registrable(url)
+        if host:
+            FETCH_FAILURES[host] = FETCH_FAILURES.get(host, 0) + 1
         return None
     if "html" not in resp.headers.get("content-type", "html"):
         return None
@@ -248,6 +256,7 @@ def _section_key(cluster: Cluster) -> str:
 def enrich_clusters(
     clusters: list[Cluster], config: Config, published: set[str] | None = None
 ) -> dict[str, Enrichment]:
+    FETCH_FAILURES.clear()
     if not config.enrichment.get("enabled", True):
         return {}
     per_section = int(config.enrichment.get("max_stories_per_section", 3))

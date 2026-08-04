@@ -273,6 +273,12 @@ def _run_locked(
         "midtier": len(verdict.midtier),
         "duplicates": len(verdict.duplicates),
         "discarded": len(verdict.discard),
+        "stories_with_source": sum(
+            1 for e in enrichments.values() if e.original_source_url),
+        "stories_without_source": sum(
+            1 for e in enrichments.values() if not e.original_source_url),
+        "source_backfills": len(backfills),
+        "fetch_failures": dict(enrich.FETCH_FAILURES),
     }
     if config.mdx.get("enabled"):
         summary["mdx_file"] = mdx_file
