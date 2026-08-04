@@ -114,3 +114,70 @@ def test_rewrite_arxiv_never_returns_pdf():
 def test_rewrite_leaves_other_urls_alone():
     url = "https://jesta.ai/blog/darkreasoning"
     assert sourcing.rewrite_url(url) == url
+
+
+def _link(url, anchor, sentence):
+    return sourcing.PageLink(url=url, anchor=anchor, sentence=sentence)
+
+
+def test_source_candidates_drops_self_host_links():
+    """The Midnight Blizzard case: two of three attribution-shaped links are
+    the outlet linking itself."""
+    article = "https://cybersecuritynews.com/midnight-blizzard-hijacks-hotel-wi-fi/"
+    links = [
+        _link("https://www.microsoft.com/en-us/security/blog/2026/07/31/captivecrunch/",
+              "a report",
+              "Microsoft said in a report shared with Cyber Security News that the operation targets travelers."),
+        _link("https://www.cybersecuritynews.com/one-compromised-wi-fi-gateway-can-redirect-every/",
+              "A recent report",
+              "A recent report on compromised Wi-Fi gateway risks similarly warned about redirection."),
+        _link("https://www.cybersecuritynews.com/midnight-blizzard-leverages-teams-chat-to-steal-credentials/",
+              "Teams chat credential theft",
+              "Midnight Blizzard has previously used Teams chat credential theft tactics, according to prior reporting."),
+    ]
+    got = sourcing.source_candidates(article, links)
+    assert [c.url for c in got] == [
+        "https://www.microsoft.com/en-us/security/blog/2026/07/31/captivecrunch/"]
+    assert got[0].entity == "Microsoft"
+    assert got[0].corroborated is True
+
+
+def test_source_candidates_requires_attribution():
+    article = "https://securityweek.com/story"
+    links = [_link("https://ads.example.com/x", "sponsor",
+                   "Buy our product for enterprise security today.")]
+    assert sourcing.source_candidates(article, links) == []
+
+
+def test_source_candidates_finds_link_on_later_mention():
+    """SecurityWeek names Claroty five times; only the fifth carries the href."""
+    article = "https://www.securityweek.com/1-in-5-data-center-assets/"
+    links = [_link(
+        "https://web-assets.claroty.com/resource-downloads/team82-data-center-report.pdf",
+        "Claroty's report",
+        "Claroty's report outlines practical steps for strengthening data center resilience.")]
+    got = sourcing.source_candidates(article, links)
+    assert len(got) == 1 and got[0].corroborated is True
+
+
+def test_source_candidates_orders_corroborated_first():
+    article = "https://outlet.test/story"
+    links = [
+        _link("https://unrelated.test/page", "elsewhere",
+              "The findings were detailed in a report from another party."),
+        _link("https://claroty.com/report", "Claroty's report",
+              "Claroty's report outlines the exposure in detail."),
+    ]
+    got = sourcing.source_candidates(article, links)
+    assert got[0].url == "https://claroty.com/report"
+    assert [c.corroborated for c in got] == [True, False]
+
+
+def test_source_candidates_dedupes_repeated_urls():
+    article = "https://outlet.test/story"
+    url = "https://claroty.com/report"
+    links = [
+        _link(url, "the report", "Claroty's report outlines the exposure."),
+        _link(url, "here", "According to Claroty, exposure is wide."),
+    ]
+    assert len(sourcing.source_candidates(article, links)) == 1

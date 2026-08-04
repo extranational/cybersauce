@@ -14,6 +14,7 @@ configured news feeds and a legitimate primary source.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 # Multi-part public suffixes common enough to matter here. Not exhaustive: a
@@ -155,3 +156,55 @@ def rewrite_url(url: str, page_links: list[str] | None = None) -> str:
         if wanted.match(link):
             return link
     return f"https://arxiv.org/html/{paper_id}v1"
+
+
+@dataclass
+class PageLink:
+    """One outbound anchor recovered from a fetched page."""
+    url: str
+    anchor: str
+    sentence: str
+
+
+@dataclass
+class SourceCandidate:
+    url: str
+    anchor: str
+    sentence: str
+    entity: str
+    corroborated: bool
+
+
+def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCandidate]:
+    """Links from an article that plausibly point at the document it reports on.
+
+    Three deterministic gates, in order:
+      1. off-host — kills related-articles, nav, footer, and the outlet's own
+         cross-promotion, which is attribution-shaped often enough to matter
+      2. attributed — the containing sentence credits an outside party
+      3. corroborated — an organization named in that sentence matches the URL
+
+    Gate 3 ranks rather than excludes: a source can be named in an earlier
+    sentence than the one carrying the link, so an uncorroborated attributed
+    link is still worth showing the model.
+    """
+    out: list[SourceCandidate] = []
+    seen: set[str] = set()
+    for link in links:
+        if not link.url or same_site(article_url, link.url):
+            continue
+        if not is_attribution(link.sentence):
+            continue
+        if link.url in seen:
+            continue
+        seen.add(link.url)
+        entity, corroborated = "", False
+        for name in entities(link.sentence):
+            if corroborates(name, link.url):
+                entity, corroborated = name, True
+                break
+        out.append(SourceCandidate(url=link.url, anchor=link.anchor,
+                                   sentence=link.sentence, entity=entity,
+                                   corroborated=corroborated))
+    out.sort(key=lambda c: not c.corroborated)  # corroborated first, stable
+    return out
