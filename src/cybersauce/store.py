@@ -111,6 +111,15 @@ CREATE TABLE IF NOT EXISTS stories (
     report_count   INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS story_links (
+    fingerprint     TEXT NOT NULL,
+    url             TEXT NOT NULL,   -- normalized per dedupe.item_key rules
+    role            TEXT NOT NULL,   -- coverage|original
+    first_published TEXT NOT NULL,
+    PRIMARY KEY (fingerprint, url)
+);
+CREATE INDEX IF NOT EXISTS idx_story_links_url ON story_links (url);
+
 CREATE TABLE IF NOT EXISTS cve_cache (
     cve_id     TEXT PRIMARY KEY,
     cvss       REAL,
@@ -428,6 +437,50 @@ def prune_stories(conn: sqlite3.Connection, retention_days: int) -> int:
     with conn:
         return conn.execute(
             "DELETE FROM stories WHERE last_updated < ?", (cutoff,)
+        ).rowcount
+
+
+def _normalize_url(url: str) -> str:
+    """Same normalization as item keys, so a URL published as an item and the
+    same URL chosen by enrichment collapse to one identity."""
+    return item_key(Item(source="", title="", link=url, summary="", raw_html="",
+                         published=None))
+
+
+def record_story_links(
+    conn: sqlite3.Connection, fingerprint: str, links: list[tuple[str, str]]
+) -> None:
+    """Record URLs published against a story. Idempotent per (story, url)."""
+    now = _now_iso()
+    with conn:
+        for url, role in links:
+            if not url:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO story_links"
+                " (fingerprint, url, role, first_published) VALUES (?, ?, ?, ?)",
+                (fingerprint, _normalize_url(url), role, now),
+            )
+
+
+def published_urls(conn: sqlite3.Connection) -> set[str]:
+    """Every URL any digest has already linked."""
+    return {r["url"] for r in conn.execute("SELECT url FROM story_links")}
+
+
+def story_has_source(conn: sqlite3.Connection, fingerprint: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM story_links WHERE fingerprint = ? AND role = 'original' LIMIT 1",
+        (fingerprint,),
+    ).fetchone()
+    return row is not None
+
+
+def prune_story_links(conn: sqlite3.Connection, retention_days: int) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    with conn:
+        return conn.execute(
+            "DELETE FROM story_links WHERE first_published < ?", (cutoff,)
         ).rowcount
 
 
