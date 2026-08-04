@@ -218,3 +218,27 @@ def test_story_block_coverage_only_when_no_source():
     links = render.story_block(cluster, enrichment).splitlines()[-1]
     assert "📄" not in links
     assert "Coverage: outlet.test" in links
+
+
+def test_best_row_prefers_row_with_a_link():
+    rows = [
+        {"key": "a", "title": "no link", "link": "", "summary": "", "raw_html": "",
+         "source": "Aggregator"},
+        {"key": "b", "title": "has link", "link": "https://outlet.test/story",
+         "summary": "", "raw_html": "", "source": "Outlet"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    assert render._best_row(cluster)["key"] == "b"
+
+
+def test_best_row_falls_back_to_first_row():
+    rows = [
+        {"key": "a", "title": "first", "link": "https://a.test/1", "summary": "",
+         "raw_html": "", "source": "A"},
+        {"key": "b", "title": "second", "link": "https://b.test/2", "summary": "",
+         "raw_html": "", "source": "B"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    assert render._best_row(cluster)["key"] == "a"

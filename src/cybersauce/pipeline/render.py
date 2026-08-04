@@ -112,6 +112,11 @@ def _host(url: str) -> str:
 
 
 def _best_row(cluster: Cluster):
+    """Rows arrive earliest-first. Prefer one that actually carries a link —
+    a linkless row yields a story block with nothing to click."""
+    for row in cluster.rows:
+        if row["link"]:
+            return row
     return cluster.rows[0]
 
 
