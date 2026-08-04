@@ -143,7 +143,9 @@ def _run_locked(
 
     # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
     block_candidates = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
-    enrichments = enrich.enrich_clusters(block_candidates, config)
+    enrichments = enrich.enrich_clusters(
+        block_candidates, config, store.published_urls(conn)
+    )
 
     # -- CVE roundup --------------------------------------------------------
     all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]

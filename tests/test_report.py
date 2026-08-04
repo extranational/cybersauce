@@ -36,7 +36,8 @@ def _default_pipeline(monkeypatch):
             for r in rows
         },
     )
-    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config: {})
+    monkeypatch.setattr(enrich_mod, "enrich_clusters",
+                        lambda clusters, config, published=None: {})
 
 
 def seed(conn, n=2):
@@ -485,7 +486,7 @@ def test_midtier_cve_never_enriched_breaking_cve_not_in_roundup(pipeline_env, mo
     enriched_with = []
     monkeypatch.setattr(
         enrich_mod, "enrich_clusters",
-        lambda clusters, config_: enriched_with.extend(clusters) or {},
+        lambda clusters, config_, published=None: enriched_with.extend(clusters) or {},
     )
     k_hot = _add_vetted(conn, 1, "KEV: CVE-2026-2222 — Acme VPN — RCE", "https://x.test/hot")
     k_mid = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
@@ -513,3 +514,21 @@ def test_all_placeholder_report_becomes_quiet(pipeline_env, monkeypatch):
     )
     assert report.run([], config, conn) == 0
     assert posted == []
+
+
+def test_published_url_not_relinked_across_runs(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    store.record_story_links(conn, "fp-old", [
+        ("https://www.securityweek.com/wp2shell-exploited/", "coverage")])
+    captured = {}
+
+    def fake_enrich_clusters(clusters, cfg, published=None):
+        captured["published"] = published
+        return {}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k = _add_vetted(conn, 1, "WP2Shell exploited", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="wp2shell-followup", kind="exploit-activity")})
+    assert report.run([], config, conn) == 0
+    assert "https://www.securityweek.com/wp2shell-exploited" in captured["published"]

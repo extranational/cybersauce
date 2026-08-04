@@ -28,6 +28,12 @@ def extract_urls(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0).rstrip(".,;") for m in _URL_RE.finditer(text)))
 
 
+def _normalize(url: str) -> str:
+    """Match store.record_story_links' identity so the ledger lines up."""
+    from cybersauce.store import _normalize_url
+    return _normalize_url(url)
+
+
 @dataclass
 class Page:
     text: str
@@ -111,7 +117,8 @@ def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> 
 
 
 def enrich_cluster(
-    cluster: Cluster, config: Config, client: httpx.Client
+    cluster: Cluster, config: Config, client: httpx.Client,
+    published: set[str] | None = None,
 ) -> Enrichment | None:
     try:
         query = cluster.label.replace("-", " ")
@@ -120,9 +127,13 @@ def enrich_cluster(
         results = websearch.strip_paywalled(
             websearch.search(query, client), config.paywalled_domains
         )
+        # A URL an earlier digest already linked is not a candidate. valid_url()
+        # requires list membership, so dropping it here makes it unpickable.
+        published = published or set()
         candidates = [
             u for u in _candidate_urls(cluster, results)
             if not websearch.is_paywalled(u, config.paywalled_domains)
+            and _normalize(u) not in published
         ]
 
         max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
@@ -139,13 +150,15 @@ def enrich_cluster(
                 for candidate in sourcing.source_candidates(url, page.links):
                     if websearch.is_paywalled(candidate.url, config.paywalled_domains):
                         continue
+                    if _normalize(candidate.url) in published:
+                        continue
                     if candidate.url not in {a.url for a in attributions}:
                         attributions.append(candidate)
                 # pages can reveal further citation links (e.g. vendor advisories)
                 for found in extract_urls(page.text) + [l.url for l in page.links]:
-                    if found not in candidates and not websearch.is_paywalled(
-                        found, config.paywalled_domains
-                    ):
+                    if (found not in candidates
+                            and not websearch.is_paywalled(found, config.paywalled_domains)
+                            and _normalize(found) not in published):
                         candidates.append(found)
 
         # Attributed links are candidates in their own right: the model may only
@@ -232,7 +245,9 @@ def _section_key(cluster: Cluster) -> str:
     return "under-reported" if cluster.low_coverage else cluster.kind
 
 
-def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrichment]:
+def enrich_clusters(
+    clusters: list[Cluster], config: Config, published: set[str] | None = None
+) -> dict[str, Enrichment]:
     if not config.enrichment.get("enabled", True):
         return {}
     per_section = int(config.enrichment.get("max_stories_per_section", 3))
@@ -244,7 +259,7 @@ def enrich_clusters(clusters: list[Cluster], config: Config) -> dict[str, Enrich
             section = _section_key(cluster)
             if taken.get(section, 0) >= per_section:
                 continue
-            result = enrich_cluster(cluster, config, client)
+            result = enrich_cluster(cluster, config, client, published)
             if result is not None:
                 out[cluster.label] = result
                 taken[section] = taken.get(section, 0) + 1

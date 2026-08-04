@@ -138,7 +138,7 @@ def test_enrich_cluster_llm_failure_returns_none(tmp_path, monkeypatch):
 
 def test_enrich_clusters_caps_per_section(tmp_path, monkeypatch):
     calls = []
-    def fake_enrich(cluster, config, client):
+    def fake_enrich(cluster, config, client, published=None):
         calls.append(cluster.label)
         return enrich.Enrichment(headline=cluster.label, tldr="s", bullets=[],
                                  best_coverage_url=None, original_source_url=None)
@@ -216,3 +216,18 @@ def test_enrich_cluster_passes_attributions_to_prompt(tmp_path, monkeypatch):
     enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
     assert "https://microsoft.com/security/blog/captivecrunch" in captured["prompt"]
     assert "Microsoft said in a report shared with CSN" in captured["prompt"]
+
+
+def test_enrich_cluster_excludes_already_published_url(tmp_path, monkeypatch):
+    """The proven case: the SecurityWeek URL headlined 06:27 must not be
+    linkable by the 10:31 cluster."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "https://corp.test/story",
+                          "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client,
+                                   published={"https://corp.test/story"})
+    assert result.best_coverage_url is None
