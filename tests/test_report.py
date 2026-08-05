@@ -697,6 +697,27 @@ def test_discard_band_cve_is_not_republished_as_reported(pipeline_env, monkeypat
     assert row["disposition"] == "low_impact"
 
 
+def test_duplicate_cve_is_not_republished_as_reported(pipeline_env, monkeypatch):
+    """Sibling of the discard case: a kind='cve' row whose cluster is flagged
+    as a duplicate is marked 'duplicate' by set_disposition, but cve_rows
+    used to only exclude breaking/discard keys, so the row still flowed into
+    the roundup and mark_reported overwrote 'duplicate' with 'reported'. The
+    CVSS score is deliberately high to prove the duplicate verdict wins, not
+    the floor."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-5555": cve_mod.CveInfo("CVE-2026-5555", 9.5, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-5555: old story again",
+                    "https://cve.threatint.com/CVE/CVE-2026-5555")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="old-cve-story", kind="cve", cve_ids=["CVE-2026-5555"],
+        duplicate_of="fp-old")})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "duplicate"
+    assert all("CVE-2026-5555" not in p for p in posted)
+
+
 def test_run_summary_reports_floor_counters(pipeline_env, monkeypatch):
     import json
     conn, config, posted = pipeline_env

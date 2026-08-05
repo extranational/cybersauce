@@ -142,14 +142,17 @@ def _run_locked(
     # published_keys is built, because the floor decides those, not the band.
     publish_list = verdict.breaking + verdict.midtier
     breaking_keys = {k for c in verdict.breaking for k in c.keys}
-    # Rows the discard verdict rejected must not reappear here: they are
-    # marked low_impact above, and mark_reported would otherwise overwrite it.
+    # Rows the discard or duplicates verdicts rejected must not reappear here:
+    # they are marked low_impact / duplicate above, and mark_reported would
+    # otherwise overwrite that disposition.
     discard_keys = {k for c in verdict.discard for k in c.keys}
+    duplicate_keys = {k for c in verdict.duplicates for k in c.keys}
     cve_rows = [
         r for r in rows
         if results.get(r["key"]) and results[r["key"]].kind == "cve"
         and r["key"] not in breaking_keys
         and r["key"] not in discard_keys
+        and r["key"] not in duplicate_keys
     ]
     if not publish_list and not cve_rows:
         print("quiet period: nothing cleared the publish bar")
