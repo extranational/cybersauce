@@ -67,6 +67,7 @@ _DEFAULT_TRIAGE = {
 _DEFAULT_PUBLISHING = {
     "publish_threshold": 7,
     "discard_threshold": 4,
+    "cve_cvss_floor": 6.0,
 }
 
 _DEFAULT_ENRICHMENT = {

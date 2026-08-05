@@ -81,6 +81,9 @@ triage:
 publishing:
   publish_threshold: 7            # story-block bar (triage impact 0-10)
   discard_threshold: 4            # below this -> disposition 'low_impact'
+  cve_cvss_floor: 6.0             # CVEs & KEV section only: NVD base-score
+                                  # floor. KEV entries always publish; CVEs
+                                  # with no score yet are held, not dropped.
 
 # Per-story enrichment: Brave search (BRAVE_SEARCH_API_KEY in .env; optional,
 # degrades to in-corpus links) + page fetches + one LLM summary call.

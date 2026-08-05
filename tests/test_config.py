@@ -171,6 +171,7 @@ def test_v03_defaults(tmp_path):
     assert config.triage["noise_warn_min_items"] == 10
     assert config.publishing["publish_threshold"] == 7
     assert config.publishing["discard_threshold"] == 4
+    assert config.publishing["cve_cvss_floor"] == 6.0
     assert config.enrichment["enabled"] is True
     assert config.enrichment["max_stories"] == 8
     assert config.enrichment["max_fetches_per_story"] == 5

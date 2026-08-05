@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -180,6 +180,61 @@ def entries_from_items(rows: list, results, cvss_map: dict[str, CveInfo]) -> lis
             if not entry.title and short:
                 entry.title = short
     return list(entries.values())
+
+
+@dataclass
+class FloorVerdict:
+    """Row-level outcome of the CVSS gate. Keys are item keys, so the caller
+    can write dispositions; allowed_ids filters which CveInfo entries render."""
+    publish_keys: list[str] = field(default_factory=list)
+    hold_keys: list[str] = field(default_factory=list)
+    below_floor_keys: list[str] = field(default_factory=list)
+    allowed_ids: set[str] = field(default_factory=set)
+
+
+def _is_kev_row(row) -> bool:
+    return str(row["title"] or "").startswith("KEV: ")
+
+
+def apply_floor(rows: list, results, cvss_map: dict[str, CveInfo],
+                floor: float | None) -> FloorVerdict:
+    """Split roundup rows against the CVSS floor.
+
+    Entries are per-CVE-id but dispositions are per row, so a row carrying
+    several ids resolves in order, first match wins: any id clearing the floor
+    publishes the row (a row of known qualifying severity is never delayed for
+    a sibling awaiting a score); otherwise any unscored id holds it; otherwise
+    every id is scored and failing, so it is below the floor.
+
+    floor=None disables the gate (nvd_enabled: false) so the section degrades
+    to pre-floor behaviour rather than emptying out.
+    """
+    verdict = FloorVerdict()
+    for row in rows:
+        result = results.get(row["key"])
+        if result is None:
+            continue
+        ids = list(result.cve_ids)
+        if floor is None or _is_kev_row(row):
+            verdict.publish_keys.append(row["key"])
+            verdict.allowed_ids.update(ids)
+            continue
+        if not ids:
+            # Renders nothing either way. below_floor keeps it out of the
+            # pending backlog instead of churning for 48h until it expires.
+            verdict.below_floor_keys.append(row["key"])
+            continue
+        scored = {i: cvss_map[i].cvss for i in ids
+                  if i in cvss_map and cvss_map[i].cvss is not None}
+        clearing = {i for i, score in scored.items() if score >= floor}
+        if clearing:
+            verdict.publish_keys.append(row["key"])
+            verdict.allowed_ids.update(clearing)
+        elif len(scored) < len(ids):
+            verdict.hold_keys.append(row["key"])
+        else:
+            verdict.below_floor_keys.append(row["key"])
+    return verdict
 
 
 def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
