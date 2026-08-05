@@ -198,10 +198,18 @@ def _run_locked(
     # clusters (rows still awaiting a score) must stay out of this list: a
     # fingerprinted-but-not-really-published cluster would be flagged
     # duplicate on the very next run and suppressed forever once its score
-    # finally arrives.
+    # finally arrives. A *partly* held cluster must stay out too: record_published
+    # fingerprints cluster.cve_ids, the union across all of the cluster's rows,
+    # so even a single published row would fingerprint the held row's CVE id
+    # right alongside it. On the next run the held row's tokens (label plus
+    # its own id) would score high enough against that fingerprint to be
+    # flagged a duplicate and suppressed forever, once again losing a CVE
+    # that was never actually published.
+    held_cve_keys = set(floor_verdict.hold_keys)
     published_midtier_cve_clusters = [
         c for c in verdict.midtier
         if c.kind == "cve" and published_cve_keys.intersection(c.keys)
+        and not held_cve_keys.intersection(c.keys)
     ]
 
     if not renderable and not floor_verdict.publish_keys:

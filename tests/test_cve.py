@@ -279,23 +279,40 @@ def test_deadline_stops_new_requests_but_keeps_results_fetched_so_far(tmp_path, 
     report run lock's TTL. Once nvd_deadline_seconds has elapsed, lookup()
     must stop issuing new HTTP requests -- but ids already fetched before the
     deadline stay in the returned map."""
-    import itertools
 
     conn = store.connect(tmp_path)
     calls = []
 
+    # A stateful fake clock rather than a fixed sequence of monotonic()
+    # values: a fixed itertools.chain is consumed by *every* call to
+    # time.monotonic(), so any incidental call elsewhere in lookup() would
+    # silently eat a value meant for the deadline check and shift the whole
+    # test for an unrelated reason. This fake only moves when explicitly
+    # advanced (from the mock HTTP handler, once the first request
+    # "completes"), so it tolerates any number of extra monotonic() calls
+    # before or after that point without changing the outcome, and it never
+    # raises StopIteration no matter how many times it's read.
+    class FakeClock:
+        def __init__(self):
+            self.value = 0.0
+
+        def advance(self, by):
+            self.value += by
+
+        def __call__(self):
+            return self.value
+
+    clock = FakeClock()
+    monkeypatch.setattr(cve.time, "monotonic", clock)
+
     def handler(request):
         calls.append(str(request.url))
+        # Simulate the first request itself taking long enough to blow the
+        # deadline for every id after it.
+        clock.advance(1000.0)
         return httpx.Response(200, json=NVD_BODY)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-
-    # time.monotonic() is called once for `start`, then once per id that
-    # reaches the deadline check. The first id sees only a small elapsed
-    # time (still fetches); every id after that sees an elapsed time past
-    # the deadline (skipped, no HTTP call).
-    times = itertools.chain([0.0, 100.0], itertools.repeat(1000.0))
-    monkeypatch.setattr(cve.time, "monotonic", lambda: next(times))
 
     info = cve.lookup(
         conn,

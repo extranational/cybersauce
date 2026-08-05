@@ -796,6 +796,77 @@ def test_mixed_cluster_top_non_cve_below_floor_cve_row_stays_below_floor(pipelin
     assert row["disposition"] == "below_floor"
 
 
+def test_midtier_cve_cluster_fully_published_is_recorded_in_story_memory(pipeline_env, monkeypatch):
+    """A mid-tier kind='cve' cluster whose rows all clear the floor must be
+    fingerprinted into story memory, or cross-run duplicate suppression and
+    story_links silently stop covering it."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-7001": cve_mod.CveInfo("CVE-2026-7001", 9.8, "Acme", "Widget"),
+        "CVE-2026-7002": cve_mod.CveInfo("CVE-2026-7002", 8.5, "Acme", "Gadget"),
+    })
+    k1 = _add_vetted(conn, 1, "CVE-2026-7001: twin flaw one", "https://x.test/7001")
+    k2 = _add_vetted(conn, 2, "CVE-2026-7002: twin flaw two", "https://x.test/7002")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=5, cluster="twin-cve-cluster", kind="cve",
+                         cve_ids=["CVE-2026-7001"]),
+        k2: TriageResult(impact=5, cluster="twin-cve-cluster", kind="cve",
+                         cve_ids=["CVE-2026-7002"]),
+    })
+    assert report.run([], config, conn) == 0
+    fp = stories_mod.fingerprint(
+        "twin-cve-cluster", ["CVE-2026-7001", "CVE-2026-7002"])
+    row = conn.execute(
+        "SELECT * FROM stories WHERE fingerprint=?", (fp,)).fetchone()
+    assert row is not None
+
+
+def test_midtier_cve_cluster_partly_held_is_not_recorded_and_stays_pending(
+    pipeline_env, monkeypatch,
+):
+    """Sibling of the above: a mixed mid-tier kind='cve' cluster with one
+    publishing row and one held (unscored) row must NOT be recorded in story
+    memory. record_published fingerprints cluster.cve_ids, the union across
+    the whole cluster, so recording it here would fingerprint the held row's
+    CVE id too -- the held row would then look like duplicate re-coverage of
+    its own cluster on the very next run and get suppressed forever, even
+    once NVD finally scores it. Proves that: after a second run, the held
+    row is still 'pending', never 'duplicate'."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-8001": cve_mod.CveInfo("CVE-2026-8001", 9.8, "Acme", "Widget"),
+    })
+    k1 = _add_vetted(conn, 1, "CVE-2026-8001: publishes now", "https://x.test/8001")
+    k2 = _add_vetted(conn, 2, "CVE-2026-8002: unscored still", "https://x.test/8002")
+    k_other = _add_vetted(conn, 3, "Unrelated breaking story", "https://x.test/other")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=5, cluster="mixed-hold-cluster", kind="cve",
+                         cve_ids=["CVE-2026-8001"]),
+        k2: TriageResult(impact=5, cluster="mixed-hold-cluster", kind="cve",
+                         cve_ids=["CVE-2026-8002"]),
+        k_other: TriageResult(impact=9, cluster="other-story", kind="breach"),
+    })
+    assert report.run([], config, conn) == 0
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k1] == "reported"
+    assert dispo[k2] == "pending"                    # held, not dropped
+
+    fp = stories_mod.fingerprint(
+        "mixed-hold-cluster", ["CVE-2026-8001", "CVE-2026-8002"])
+    row = conn.execute(
+        "SELECT * FROM stories WHERE fingerprint=?", (fp,)).fetchone()
+    assert row is None                                # not recorded while mixed
+
+    # Second run: k2 comes back pending, still unscored. It must not be
+    # flagged as duplicate re-coverage of a story that was never actually
+    # published.
+    assert report.run([], config, conn) == 0
+    row2 = conn.execute(
+        "SELECT disposition FROM items WHERE key=?", (k2,)).fetchone()
+    assert row2["disposition"] == "pending"
+    assert row2["disposition"] != "duplicate"
+
+
 def test_run_summary_cve_published_count_on_main_path(pipeline_env, monkeypatch):
     """Every existing floor test that inspects the run summary exits through
     the early quiet-period return (no renderable clusters, no publishable
