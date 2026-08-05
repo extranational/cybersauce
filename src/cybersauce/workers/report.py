@@ -58,6 +58,8 @@ def _run_locked(
     from cybersauce.pipeline import cve, enrich, policy, render, stories, triage
 
     now = datetime.now(timezone.utc)
+    cve_expired_unscored = store.count_expiring_cve(
+        conn, config.report_freshness_hours, now)
     rows, expired = store.select_report_rows(
         conn, config.report_freshness_hours, now=now, expire=not dry_run
     )
@@ -67,7 +69,10 @@ def _run_locked(
     if not rows:
         print("quiet period: nothing new to report")
         if not dry_run:
-            store.record_run(conn, "report", {"items": 0, "posted_messages": 0})
+            store.record_run(conn, "report", {
+                "items": 0, "posted_messages": 0,
+                "cve_expired_unscored": cve_expired_unscored,
+            })
         return EXIT_OK
 
     # -- title hygiene (persisted so it never re-runs) ----------------------
@@ -128,27 +133,104 @@ def _run_locked(
     # Mid-tier CVE records live only in the code-built roundup, never as
     # story blocks; a breaking-tier CVE cluster still gets a block, so its
     # rows are kept out of the roundup to avoid a duplicate entry.
+    # Clusters that render something: breaking blocks plus mid-tier one-liners.
+    # Mid-tier CVE clusters render only through the code-built roundup, so they
+    # are excluded here and governed solely by the floor gate below.
+    renderable = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
+    # Every cluster the policy published, used only for dispositions. Mixed-kind
+    # clusters keep their non-CVE rows here; their CVE rows are removed when
+    # published_keys is built, because the floor decides those, not the band.
     publish_list = verdict.breaking + verdict.midtier
     breaking_keys = {k for c in verdict.breaking for k in c.keys}
+    # Rows the discard or duplicates verdicts rejected must not reappear here:
+    # they are marked low_impact / duplicate above, and mark_reported would
+    # otherwise overwrite that disposition.
+    discard_keys = {k for c in verdict.discard for k in c.keys}
+    duplicate_keys = {k for c in verdict.duplicates for k in c.keys}
     cve_rows = [
         r for r in rows
         if results.get(r["key"]) and results[r["key"]].kind == "cve"
         and r["key"] not in breaking_keys
+        and r["key"] not in discard_keys
+        and r["key"] not in duplicate_keys
     ]
     if not publish_list and not cve_rows:
         print("quiet period: nothing cleared the publish bar")
         if not dry_run:
-            store.record_run(conn, "report", {"items": len(rows), "posted_messages": 0})
+            store.record_run(conn, "report", {
+                "items": len(rows), "posted_messages": 0,
+                "cve_expired_unscored": cve_expired_unscored,
+            })
         return EXIT_OK
 
     # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
     published_urls = store.published_urls(conn)
-    block_candidates = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
+    block_candidates = renderable
     enrichments = enrich.enrich_clusters(block_candidates, config, published_urls)
+
+    # -- CVE roundup --------------------------------------------------------
+    all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
+    with httpx.Client() as nvd_client:
+        cvss_map = cve.lookup(conn, all_ids, config, nvd_client, now=now)
+    # nvd_enabled: false disables the gate rather than emptying the section.
+    try:
+        floor = float(config.publishing.get("cve_cvss_floor", 6.0))
+    except (TypeError, ValueError):
+        floor = 6.0
+    if not config.enrichment.get("nvd_enabled", True):
+        floor = None
+    floor_verdict = cve.apply_floor(cve_rows, results, cvss_map, floor)
+    if not dry_run:
+        store.set_disposition(conn, floor_verdict.below_floor_keys, "below_floor")
+    published_cve_keys = set(floor_verdict.publish_keys)
+    cve_roundup = cve.build_roundup([
+        e for e in cve.entries_from_items(
+            [r for r in cve_rows if r["key"] in published_cve_keys],
+            results, cvss_map)
+        if e.cve_id in floor_verdict.allowed_ids
+    ])
+    # Mid-tier CVE clusters never render as story blocks (they only ever show
+    # up in the code-built roundup above), so `renderable` excludes them
+    # entirely. But such a cluster still *publishes* when at least one of its
+    # rows clears the floor, and record_published (below) must be told about
+    # every cluster that actually published or cross-run duplicate
+    # suppression and story_links silently stop covering those links. Held
+    # clusters (rows still awaiting a score) must stay out of this list: a
+    # fingerprinted-but-not-really-published cluster would be flagged
+    # duplicate on the very next run and suppressed forever once its score
+    # finally arrives. A *partly* held cluster must stay out too: record_published
+    # fingerprints cluster.cve_ids, the union across all of the cluster's rows,
+    # so even a single published row would fingerprint the held row's CVE id
+    # right alongside it. On the next run the held row's tokens (label plus
+    # its own id) would score high enough against that fingerprint to be
+    # flagged a duplicate and suppressed forever, once again losing a CVE
+    # that was never actually published.
+    held_cve_keys = set(floor_verdict.hold_keys)
+    published_midtier_cve_clusters = [
+        c for c in verdict.midtier
+        if c.kind == "cve" and published_cve_keys.intersection(c.keys)
+        and not held_cve_keys.intersection(c.keys)
+    ]
+
+    if not renderable and not floor_verdict.publish_keys:
+        print("quiet period: nothing cleared the publish bar")
+        if not dry_run:
+            store.record_run(conn, "report", {
+                "items": len(rows), "posted_messages": 0,
+                "cve_held_unscored": len(floor_verdict.hold_keys),
+                "cve_below_floor": len(floor_verdict.below_floor_keys),
+                "cve_expired_unscored": cve_expired_unscored,
+            })
+        return EXIT_OK
 
     # A suppressed outlet is still worth reading for one thing: a primary
     # document the published story never got. Enrich just that cluster, take
     # the source, and emit a single line instead of republishing the story.
+    # Deferred until after the quiet-period return above: these are live HTTP
+    # fetches, and the rows behind a backfill were already marked 'duplicate'
+    # earlier in this function, so select_report_rows will never surface them
+    # again — computing this before a run that ends up not rendering would
+    # discard the backfill for good, not just defer it.
     backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
     if not dry_run and config.enrichment.get("enabled", True):
         with httpx.Client(follow_redirects=True,
@@ -162,12 +244,6 @@ def _run_locked(
                 if found is None or not found.original_source_url:
                     continue
                 backfills.append((fp, found.headline, found.original_source_url))
-
-    # -- CVE roundup --------------------------------------------------------
-    all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
-    with httpx.Client() as nvd_client:
-        cvss_map = cve.lookup(conn, all_ids, config, nvd_client)
-    cve_roundup = cve.build_roundup(cve.entries_from_items(cve_rows, results, cvss_map))
 
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
@@ -218,9 +294,10 @@ def _run_locked(
     if not report or report.strip() == NO_RELEVANT_ITEMS:
         report = NO_RELEVANT_ITEMS
 
-    published_keys = [k for c in publish_list for k in c.keys] + [
-        r["key"] for r in cve_rows
-    ]
+    cve_row_keys = {r["key"] for r in cve_rows}
+    published_keys = [
+        k for c in publish_list for k in c.keys if k not in cve_row_keys
+    ] + list(floor_verdict.publish_keys)
 
     if dry_run:
         print("\n--- report (dry run, not posted) ---\n")
@@ -259,7 +336,8 @@ def _run_locked(
             return EXIT_SLACK
         print(f"posted {posted} message(s) to {config.slack_channel}")
         mdx_file, mdx_error = _publish_mdx(report, config, now)
-        stories.record_published(conn, publish_list, enrichments)
+        stories.record_published(
+            conn, renderable + published_midtier_cve_clusters, enrichments)
         for fp, _headline, url in backfills:
             store.record_story_links(conn, fp, [(url, "original")])
         store.prune_stories(conn, config.stories_retention_days)
@@ -273,6 +351,10 @@ def _run_locked(
         "midtier": len(verdict.midtier),
         "duplicates": len(verdict.duplicates),
         "discarded": len(verdict.discard),
+        "cve_published": len(floor_verdict.publish_keys),
+        "cve_held_unscored": len(floor_verdict.hold_keys),
+        "cve_below_floor": len(floor_verdict.below_floor_keys),
+        "cve_expired_unscored": cve_expired_unscored,
         "stories_with_source": sum(
             1 for e in enrichments.values() if e.original_source_url),
         "stories_without_source": sum(

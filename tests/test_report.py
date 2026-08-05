@@ -637,3 +637,249 @@ def test_fetch_readable_records_failure_host(tmp_path):
     assert enrich_mod.fetch_readable(
         "https://www.darkreading.com/a/b", client, cfg) is None
     assert enrich_mod.FETCH_FAILURES == {"darkreading.com": 1}
+
+
+def test_below_floor_cve_is_not_published_and_gets_a_disposition(pipeline_env, monkeypatch):
+    """The floor must both suppress the row and record why, or the row stays
+    'pending' and is re-judged every run for 48h.
+
+    A separate breaking story is included so the digest actually renders and
+    posts something: on its own, the below-floor CVE would take the
+    "nothing cleared the publish bar" early return, leaving `posted` empty
+    and making an "absent from posted" assertion vacuously true. With the
+    breaking story forcing a real post, the assertion actually proves the
+    CVE id was excluded from the rendered output."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-1111": cve_mod.CveInfo("CVE-2026-1111", 3.1, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-1111: minor issue",
+                    "https://cve.threatint.com/CVE/CVE-2026-1111")
+    k_hot = _add_vetted(conn, 2, "Ivanti exploited", "https://x.test/hot")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=5, cluster="minor-issue", kind="cve",
+                        cve_ids=["CVE-2026-1111"]),
+        k_hot: TriageResult(impact=9, cluster="ivanti", kind="exploit-activity"),
+    })
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "below_floor"
+    assert posted                                    # digest actually rendered
+    assert all("CVE-2026-1111" not in p for p in posted)
+
+
+def test_unscored_cve_is_held_as_pending(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k = _add_vetted(conn, 1, "CVE-2026-2222: unknown severity",
+                    "https://cve.threatint.com/CVE/CVE-2026-2222")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="unknown-sev", kind="cve", cve_ids=["CVE-2026-2222"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "pending"
+
+
+def test_above_floor_cve_publishes_and_is_marked_reported(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-3333": cve_mod.CveInfo("CVE-2026-3333", 8.2, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-3333: serious flaw",
+                    "https://cve.threatint.com/CVE/CVE-2026-3333")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="serious-flaw", kind="cve", cve_ids=["CVE-2026-3333"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "reported"
+    assert "CVE-2026-3333" in posted[0]
+
+
+def test_discard_band_cve_is_not_republished_as_reported(pipeline_env, monkeypatch):
+    """The original defect: discard rows were marked low_impact, then
+    mark_reported overwrote it because cve_rows ignored verdict.discard.
+    The CVSS score is deliberately high to prove the discard verdict wins."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-4444": cve_mod.CveInfo("CVE-2026-4444", 9.9, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-4444: trivial",
+                    "https://cve.threatint.com/CVE/CVE-2026-4444")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=2, cluster="trivial-thing", kind="cve", cve_ids=["CVE-2026-4444"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "low_impact"
+
+
+def test_duplicate_cve_is_not_republished_as_reported(pipeline_env, monkeypatch):
+    """Sibling of the discard case: a kind='cve' row whose cluster is flagged
+    as a duplicate is marked 'duplicate' by set_disposition, but cve_rows
+    used to only exclude breaking/discard keys, so the row still flowed into
+    the roundup and mark_reported overwrote 'duplicate' with 'reported'. The
+    CVSS score is deliberately high to prove the duplicate verdict wins, not
+    the floor."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-5555": cve_mod.CveInfo("CVE-2026-5555", 9.5, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-5555: old story again",
+                    "https://cve.threatint.com/CVE/CVE-2026-5555")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="old-cve-story", kind="cve", cve_ids=["CVE-2026-5555"],
+        duplicate_of="fp-old")})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "duplicate"
+    assert all("CVE-2026-5555" not in p for p in posted)
+
+
+def test_run_summary_reports_floor_counters(pipeline_env, monkeypatch):
+    import json
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k = _add_vetted(conn, 1, "CVE-2026-2222: unknown severity",
+                    "https://cve.threatint.com/CVE/CVE-2026-2222")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="unknown-sev", kind="cve", cve_ids=["CVE-2026-2222"])})
+    assert report.run([], config, conn) == 0
+    summary = json.loads(conn.execute(
+        "SELECT summary FROM runs WHERE kind='report' ORDER BY id DESC LIMIT 1"
+    ).fetchone()["summary"])
+    assert summary["cve_held_unscored"] == 1
+    assert summary["cve_below_floor"] == 0
+    assert "cve_expired_unscored" in summary
+
+
+def test_mixed_cluster_top_cve_research_row_gets_reported(pipeline_env, monkeypatch):
+    """A mid-tier cluster whose top (highest-impact) row is kind='cve' also
+    holds a kind='research' row sharing the same cluster label. The cluster
+    is excluded from renderable/publish_list rendering because its kind is
+    'cve', but the research row must still get a disposition -- it must not
+    be left 'pending' to silently re-triage every run.
+
+    An unrelated breaking story is included so the run has renderable content
+    and reaches the main path instead of the early quiet-period return --
+    otherwise nothing would be marked at all and the research row's
+    disposition couldn't be checked."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k_cve = _add_vetted(conn, 1, "CVE-2026-9001: mixed cluster top", "https://x.test/cve")
+    k_research = _add_vetted(conn, 2, "Related research note", "https://x.test/research")
+    k_other = _add_vetted(conn, 3, "Unrelated breaking story", "https://x.test/other")
+    _stub_triage(monkeypatch, {
+        k_cve: TriageResult(impact=6, cluster="mixed-cluster", kind="cve",
+                            cve_ids=["CVE-2026-9001"]),
+        k_research: TriageResult(impact=4, cluster="mixed-cluster", kind="research"),
+        k_other: TriageResult(impact=9, cluster="other-story", kind="breach"),
+    })
+    assert report.run([], config, conn) == 0
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k_research] == "reported"
+    assert dispo[k_research] != "pending"
+
+
+def test_mixed_cluster_top_non_cve_below_floor_cve_row_stays_below_floor(pipeline_env, monkeypatch):
+    """Mirror case: a mid-tier cluster whose top row is NOT kind='cve' also
+    holds a below-floor kind='cve' row sharing the same cluster label. The
+    cluster (kind != 'cve') is renderable/published, but the CVE row's own
+    disposition must come from the floor gate, not from mark_reported riding
+    along via the cluster's publish_list membership."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-9002": cve_mod.CveInfo("CVE-2026-9002", 3.0, "Acme", "Widget")})
+    k_top = _add_vetted(conn, 1, "Advisory headline", "https://x.test/top")
+    k_cve = _add_vetted(conn, 2, "CVE-2026-9002: minor issue", "https://x.test/cve")
+    _stub_triage(monkeypatch, {
+        k_top: TriageResult(impact=6, cluster="mirror-cluster", kind="advisory"),
+        k_cve: TriageResult(impact=4, cluster="mirror-cluster", kind="cve",
+                            cve_ids=["CVE-2026-9002"]),
+    })
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k_cve,)).fetchone()
+    assert row["disposition"] == "below_floor"
+
+
+def test_midtier_cve_cluster_fully_published_is_recorded_in_story_memory(pipeline_env, monkeypatch):
+    """A mid-tier kind='cve' cluster whose rows all clear the floor must be
+    fingerprinted into story memory, or cross-run duplicate suppression and
+    story_links silently stop covering it."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-7001": cve_mod.CveInfo("CVE-2026-7001", 9.8, "Acme", "Widget"),
+        "CVE-2026-7002": cve_mod.CveInfo("CVE-2026-7002", 8.5, "Acme", "Gadget"),
+    })
+    k1 = _add_vetted(conn, 1, "CVE-2026-7001: twin flaw one", "https://x.test/7001")
+    k2 = _add_vetted(conn, 2, "CVE-2026-7002: twin flaw two", "https://x.test/7002")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=5, cluster="twin-cve-cluster", kind="cve",
+                         cve_ids=["CVE-2026-7001"]),
+        k2: TriageResult(impact=5, cluster="twin-cve-cluster", kind="cve",
+                         cve_ids=["CVE-2026-7002"]),
+    })
+    assert report.run([], config, conn) == 0
+    fp = stories_mod.fingerprint(
+        "twin-cve-cluster", ["CVE-2026-7001", "CVE-2026-7002"])
+    row = conn.execute(
+        "SELECT * FROM stories WHERE fingerprint=?", (fp,)).fetchone()
+    assert row is not None
+
+
+def test_midtier_cve_cluster_partly_held_is_not_recorded_and_stays_pending(
+    pipeline_env, monkeypatch,
+):
+    """Sibling of the above: a mixed mid-tier kind='cve' cluster with one
+    publishing row and one held (unscored) row must NOT be recorded in story
+    memory. record_published fingerprints cluster.cve_ids, the union across
+    the whole cluster, so recording it here would fingerprint the held row's
+    CVE id too -- the held row would then look like duplicate re-coverage of
+    its own cluster on the very next run and get suppressed forever, even
+    once NVD finally scores it. Proves that: after a second run, the held
+    row is still 'pending', never 'duplicate'."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-8001": cve_mod.CveInfo("CVE-2026-8001", 9.8, "Acme", "Widget"),
+    })
+    k1 = _add_vetted(conn, 1, "CVE-2026-8001: publishes now", "https://x.test/8001")
+    k2 = _add_vetted(conn, 2, "CVE-2026-8002: unscored still", "https://x.test/8002")
+    k_other = _add_vetted(conn, 3, "Unrelated breaking story", "https://x.test/other")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=5, cluster="mixed-hold-cluster", kind="cve",
+                         cve_ids=["CVE-2026-8001"]),
+        k2: TriageResult(impact=5, cluster="mixed-hold-cluster", kind="cve",
+                         cve_ids=["CVE-2026-8002"]),
+        k_other: TriageResult(impact=9, cluster="other-story", kind="breach"),
+    })
+    assert report.run([], config, conn) == 0
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k1] == "reported"
+    assert dispo[k2] == "pending"                    # held, not dropped
+
+    fp = stories_mod.fingerprint(
+        "mixed-hold-cluster", ["CVE-2026-8001", "CVE-2026-8002"])
+    row = conn.execute(
+        "SELECT * FROM stories WHERE fingerprint=?", (fp,)).fetchone()
+    assert row is None                                # not recorded while mixed
+
+    # Second run: k2 comes back pending, still unscored. It must not be
+    # flagged as duplicate re-coverage of a story that was never actually
+    # published.
+    assert report.run([], config, conn) == 0
+    row2 = conn.execute(
+        "SELECT disposition FROM items WHERE key=?", (k2,)).fetchone()
+    assert row2["disposition"] == "pending"
+    assert row2["disposition"] != "duplicate"
+
+
+def test_run_summary_cve_published_count_on_main_path(pipeline_env, monkeypatch):
+    """Every existing floor test that inspects the run summary exits through
+    the early quiet-period return (no renderable clusters, no publishable
+    CVE), so cve_published has never been exercised on the main summary-build
+    path. An above-floor CVE with no other content clears floor_verdict.publish_keys,
+    which is enough on its own to skip that early return."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-9003": cve_mod.CveInfo("CVE-2026-9003", 8.5, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-9003: serious flaw",
+                    "https://cve.threatint.com/CVE/CVE-2026-9003")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="serious-flaw2", kind="cve", cve_ids=["CVE-2026-9003"])})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["cve_published"] == 1

@@ -67,6 +67,7 @@ _DEFAULT_TRIAGE = {
 _DEFAULT_PUBLISHING = {
     "publish_threshold": 7,
     "discard_threshold": 4,
+    "cve_cvss_floor": 6.0,
 }
 
 _DEFAULT_ENRICHMENT = {
@@ -74,7 +75,9 @@ _DEFAULT_ENRICHMENT = {
     "max_stories": 8,
     "max_fetches_per_story": 5,
     "nvd_enabled": True,
-    "nvd_max_per_run": 10,
+    "nvd_max_per_run": 50,
+    "nvd_null_retry_hours": 24,
+    "nvd_deadline_seconds": 300,
 }
 
 _DEFAULT_PAYWALLED = [

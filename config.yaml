@@ -81,6 +81,9 @@ triage:
 publishing:
   publish_threshold: 7            # story-block bar (triage impact 0-10)
   discard_threshold: 4            # below this -> disposition 'low_impact'
+  cve_cvss_floor: 6.0             # CVEs & KEV section only: NVD base-score
+                                  # floor. KEV entries always publish; CVEs
+                                  # with no score yet are held, not dropped.
 
 # Per-story enrichment: Brave search (BRAVE_SEARCH_API_KEY in .env; optional,
 # degrades to in-corpus links) + page fetches + one LLM summary call.
@@ -90,7 +93,15 @@ enrichment:
   max_fetches_per_story: 5
   model: openai/gpt-5.6-luna-pro  # optional override
   nvd_enabled: true
-  nvd_max_per_run: 10
+  nvd_max_per_run: 50       # the CVSS floor needs a score BEFORE it can gate,
+                            # so this must cover pre-floor volume (p90 ~20
+                            # rows/run, and a row may carry several ids)
+  nvd_null_retry_hours: 24  # a cached *miss* expires after this many hours;
+                            # NVD often has no score on disclosure day, and
+                            # without a retry that null would be permanent
+  nvd_deadline_seconds: 300 # wall-clock cap on lookup(); a sustained-429 run
+                            # backing off at BACKOFF_SECONDS per id could
+                            # otherwise stall past the report run lock's TTL
 
 # Published-story memory window for duplicate suppression
 stories_retention_days: 7
