@@ -115,3 +115,43 @@ def test_entries_from_items_strips_cve_id_from_title():
     results = {"k1": TriageResult(impact=5, cve_ids=["CVE-2026-53410"], cluster="x", kind="cve")}
     [entry] = cve.entries_from_items([row], results, {})
     assert entry.title == "Zoom Clients for Windows TOCTOU Race Condition"
+
+
+NVD_BODY_V40 = {
+    "vulnerabilities": [{
+        "cve": {
+            "metrics": {"cvssMetricV40": [{"cvssData": {"baseScore": 8.7}}]},
+            "configurations": [{"nodes": [{"cpeMatch": [
+                {"criteria": "cpe:2.3:a:acme:widget_pro:1.0:*:*:*:*:*:*:*"}]}]}],
+        }
+    }]
+}
+
+
+def test_parse_reads_cvss_v40():
+    """CNAs publish 4.0 for new CVEs; V3.x is often absent entirely."""
+    info = cve._parse_nvd("CVE-2026-10050", NVD_BODY_V40)
+    assert info.cvss == 8.7
+    assert info.vendor == "Acme"
+    assert info.product == "Widget Pro"
+
+
+def test_parse_prefers_v40_when_several_versions_present():
+    body = {"vulnerabilities": [{"cve": {"metrics": {
+        "cvssMetricV31": [{"cvssData": {"baseScore": 5.0}}],
+        "cvssMetricV40": [{"cvssData": {"baseScore": 9.1}}],
+    }}}]}
+    assert cve._parse_nvd("CVE-2026-0001", body).cvss == 9.1
+
+
+def test_parse_falls_back_through_v31_v30_v2():
+    for key, score in (("cvssMetricV31", 7.2), ("cvssMetricV30", 6.1),
+                       ("cvssMetricV2", 4.3)):
+        body = {"vulnerabilities": [{"cve": {"metrics": {
+            key: [{"cvssData": {"baseScore": score}}]}}}]}
+        assert cve._parse_nvd("CVE-2026-0001", body).cvss == score
+
+
+def test_parse_no_metrics_yields_none():
+    body = {"vulnerabilities": [{"cve": {"metrics": {}}}]}
+    assert cve._parse_nvd("CVE-2026-0001", body).cvss is None

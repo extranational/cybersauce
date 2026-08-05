@@ -31,7 +31,11 @@ def _parse_nvd(cve_id: str, body: dict) -> CveInfo:
     cve_obj = (vulns[0].get("cve") or {}) if vulns else {}
     metrics = cve_obj.get("metrics") or {}
     cvss = None
-    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+    # Newest first. CVSS 4.0 is what CNAs now attach to new CVEs, and it is
+    # frequently the only metric present — reading V3.x alone silently drops
+    # the score. All versions share the 0-10 scale and severity bands, so a
+    # mixed-version corpus still compares against one floor.
+    for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
         entries = metrics.get(key) or []
         if entries:
             cvss = entries[0].get("cvssData", {}).get("baseScore")
