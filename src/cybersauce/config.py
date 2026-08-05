@@ -74,7 +74,7 @@ _DEFAULT_ENRICHMENT = {
     "max_stories": 8,
     "max_fetches_per_story": 5,
     "nvd_enabled": True,
-    "nvd_max_per_run": 10,
+    "nvd_max_per_run": 50,
     "nvd_null_retry_hours": 24,
 }
 

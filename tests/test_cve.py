@@ -206,3 +206,82 @@ def test_scored_cache_entry_is_never_refetched(tmp_path):
                       now=much_later)
     assert info["CVE-2026-1111"].cvss == 7.5
     conn.close()
+
+
+def test_api_key_is_sent_as_header(tmp_path, monkeypatch):
+    monkeypatch.setenv("NVD_API_KEY", "secret-key")
+    conn = store.connect(tmp_path)
+    seen = {}
+
+    def handler(request):
+        seen["apiKey"] = request.headers.get("apiKey")
+        return httpx.Response(200, json=NVD_BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client,
+               sleep=lambda _: None)
+    assert seen["apiKey"] == "secret-key"
+    conn.close()
+
+
+def test_no_key_sends_no_header_and_paces_for_keyless_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    conn = store.connect(tmp_path)
+    seen, slept = [], []
+
+    def handler(request):
+        seen.append(request.headers.get("apiKey"))
+        return httpx.Response(200, json=NVD_BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cve.lookup(conn, ["CVE-2026-1111", "CVE-2026-2222"], _config(tmp_path),
+               client, sleep=slept.append)
+    assert seen == [None, None]
+    assert slept == [cve.KEYLESS_INTERVAL]   # paced between, not before, requests
+    conn.close()
+
+
+def test_keyed_pacing_is_faster(tmp_path, monkeypatch):
+    monkeypatch.setenv("NVD_API_KEY", "secret-key")
+    conn = store.connect(tmp_path)
+    slept = []
+
+    def handler(request):
+        return httpx.Response(200, json=NVD_BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cve.lookup(conn, ["CVE-2026-1111", "CVE-2026-2222"], _config(tmp_path),
+               client, sleep=slept.append)
+    assert slept == [cve.KEYED_INTERVAL]
+    conn.close()
+
+
+def test_429_backs_off_and_retries_instead_of_silently_skipping(tmp_path, monkeypatch):
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    conn = store.connect(tmp_path)
+    slept, codes = [], [429, 200]
+
+    def handler(request):
+        code = codes.pop(0)
+        return httpx.Response(code, json=NVD_BODY if code == 200 else {})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    info = cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client,
+                      sleep=slept.append)
+    assert info["CVE-2026-1111"].cvss == 9.8      # retry succeeded
+    assert cve.BACKOFF_SECONDS in slept
+    assert codes == []                             # both responses consumed
+    conn.close()
+
+
+def test_429_twice_gives_up_without_raising(tmp_path, monkeypatch):
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    conn = store.connect(tmp_path)
+
+    def handler(request):
+        return httpx.Response(429, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client,
+                      sleep=lambda _: None) == {}
+    conn.close()

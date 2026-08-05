@@ -90,7 +90,9 @@ enrichment:
   max_fetches_per_story: 5
   model: openai/gpt-5.6-luna-pro  # optional override
   nvd_enabled: true
-  nvd_max_per_run: 10
+  nvd_max_per_run: 50       # the CVSS floor needs a score BEFORE it can gate,
+                            # so this must cover pre-floor volume (p90 ~20
+                            # rows/run, and a row may carry several ids)
   nvd_null_retry_hours: 24  # a cached *miss* expires after this many hours;
                             # NVD often has no score on disclosure day, and
                             # without a retry that null would be permanent

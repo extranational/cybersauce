@@ -2,8 +2,10 @@
 CVE roundup section (built deterministically in code, not by the LLM)."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +16,13 @@ from cybersauce.models import Config
 from cybersauce.pipeline.render import escape_mrkdwn, normalize_version_ranges, safe_url
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+# NVD allows 5 requests/30s keyless and 50/30s with a key. Pace to just inside
+# each so a full budget never trips the limiter, and back off one full window
+# when it does anyway.
+KEYLESS_INTERVAL = 6.0
+KEYED_INTERVAL = 0.6
+BACKOFF_SECONDS = 30.0
 
 
 @dataclass
@@ -81,6 +90,7 @@ def lookup(
     client: httpx.Client,
     *,
     now: datetime | None = None,
+    sleep=time.sleep,
 ) -> dict[str, CveInfo]:
     """Cache-first CVSS/vendor lookup; at most nvd_max_per_run API calls;
     failures are skipped (a missing score renders as '—'). Cached misses
@@ -90,6 +100,10 @@ def lookup(
     budget = int(config.enrichment.get("nvd_max_per_run", 10))
     enabled = bool(config.enrichment.get("nvd_enabled", True))
     null_retry_hours = int(config.enrichment.get("nvd_null_retry_hours", 24))
+    api_key = os.environ.get("NVD_API_KEY", "").strip()
+    headers = {"apiKey": api_key} if api_key else {}
+    interval = KEYED_INTERVAL if api_key else KEYLESS_INTERVAL
+    fetched_any = False
     for cve_id in dict.fromkeys(cve_ids):  # dedupe, keep order
         cached = store.cve_cache_get(conn, cve_id)
         if cached is not None and _cache_usable(cached, null_retry_hours, now):
@@ -98,9 +112,19 @@ def lookup(
             continue
         if not enabled or budget <= 0:
             continue
+        if fetched_any:
+            sleep(interval)      # between requests only; never before the first
+        fetched_any = True
         budget -= 1
         try:
-            resp = client.get(NVD_URL, params={"cveId": cve_id}, timeout=10)
+            resp = client.get(NVD_URL, params={"cveId": cve_id},
+                              headers=headers, timeout=10)
+            if resp.status_code == 429:
+                # Rate-limited despite pacing: wait one full window and retry
+                # once. Previously this fell into the bare except and vanished.
+                sleep(BACKOFF_SECONDS)
+                resp = client.get(NVD_URL, params={"cveId": cve_id},
+                                  headers=headers, timeout=10)
             resp.raise_for_status()
             info = _parse_nvd(cve_id, resp.json())
         except Exception:
