@@ -155,3 +155,54 @@ def test_parse_falls_back_through_v31_v30_v2():
 def test_parse_no_metrics_yields_none():
     body = {"vulnerabilities": [{"cve": {"metrics": {}}}]}
     assert cve._parse_nvd("CVE-2026-0001", body).cvss is None
+
+
+def test_stale_null_cache_entry_is_refetched(tmp_path):
+    """A CVE scored by NVD after we first saw it must be picked up."""
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-1111", None, "", "")
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json=NVD_BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    later = datetime.now(timezone.utc) + timedelta(hours=25)
+    info = cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client, now=later)
+    assert len(calls) == 1
+    assert info["CVE-2026-1111"].cvss == 9.8
+    conn.close()
+
+
+def test_fresh_null_cache_entry_is_not_refetched(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-1111", None, "", "")
+
+    def handler(request):
+        raise AssertionError("must not re-fetch inside the retry window")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    soon = datetime.now(timezone.utc) + timedelta(hours=1)
+    info = cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client, now=soon)
+    assert info["CVE-2026-1111"].cvss is None
+    conn.close()
+
+
+def test_scored_cache_entry_is_never_refetched(tmp_path):
+    """Base scores do not meaningfully change; only misses expire."""
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-1111", 7.5, "Ivanti", "EPMM")
+
+    def handler(request):
+        raise AssertionError("must not re-fetch a cached score")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    much_later = datetime.now(timezone.utc) + timedelta(days=90)
+    info = cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client,
+                      now=much_later)
+    assert info["CVE-2026-1111"].cvss == 7.5
+    conn.close()

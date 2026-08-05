@@ -75,6 +75,7 @@ _DEFAULT_ENRICHMENT = {
     "max_fetches_per_story": 5,
     "nvd_enabled": True,
     "nvd_max_per_run": 10,
+    "nvd_null_retry_hours": 24,
 }
 
 _DEFAULT_PAYWALLED = [

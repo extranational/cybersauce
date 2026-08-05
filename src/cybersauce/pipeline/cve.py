@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -55,20 +56,43 @@ def _parse_nvd(cve_id: str, body: dict) -> CveInfo:
     return CveInfo(cve_id=cve_id, cvss=cvss, vendor=vendor, product=product)
 
 
+def _cache_usable(cached: sqlite3.Row, null_retry_hours: int, now: datetime) -> bool:
+    """A cached score is authoritative indefinitely; a cached *miss* expires.
+
+    NVD publishes many CVEs before analysis completes, so a lookup on
+    disclosure day legitimately returns no score. Without an expiry that null
+    is cached forever and the CVE can never clear a CVSS floor.
+    """
+    if cached["cvss"] is not None:
+        return True
+    try:
+        fetched = datetime.fromisoformat(cached["fetched_at"])
+    except (TypeError, ValueError):
+        return False  # unparseable timestamp: treat as stale, re-fetch
+    if fetched.tzinfo is None:
+        fetched = fetched.replace(tzinfo=timezone.utc)
+    return now - fetched < timedelta(hours=null_retry_hours)
+
+
 def lookup(
     conn: sqlite3.Connection,
     cve_ids: list[str],
     config: Config,
     client: httpx.Client,
+    *,
+    now: datetime | None = None,
 ) -> dict[str, CveInfo]:
     """Cache-first CVSS/vendor lookup; at most nvd_max_per_run API calls;
-    failures are skipped (a missing score renders as '—')."""
+    failures are skipped (a missing score renders as '—'). Cached misses
+    expire after nvd_null_retry_hours so late NVD scores are picked up."""
     out: dict[str, CveInfo] = {}
+    now = now or datetime.now(timezone.utc)
     budget = int(config.enrichment.get("nvd_max_per_run", 10))
     enabled = bool(config.enrichment.get("nvd_enabled", True))
+    null_retry_hours = int(config.enrichment.get("nvd_null_retry_hours", 24))
     for cve_id in dict.fromkeys(cve_ids):  # dedupe, keep order
         cached = store.cve_cache_get(conn, cve_id)
-        if cached is not None:
+        if cached is not None and _cache_usable(cached, null_retry_hours, now):
             out[cve_id] = CveInfo(cve_id=cve_id, cvss=cached["cvss"],
                                   vendor=cached["vendor"], product=cached["product"])
             continue

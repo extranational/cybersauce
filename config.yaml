@@ -91,6 +91,9 @@ enrichment:
   model: openai/gpt-5.6-luna-pro  # optional override
   nvd_enabled: true
   nvd_max_per_run: 10
+  nvd_null_retry_hours: 24  # a cached *miss* expires after this many hours;
+                            # NVD often has no score on disclosure day, and
+                            # without a retry that null would be permanent
 
 # Published-story memory window for duplicate suppression
 stories_retention_days: 7
