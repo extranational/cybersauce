@@ -77,6 +77,7 @@ _DEFAULT_ENRICHMENT = {
     "nvd_enabled": True,
     "nvd_max_per_run": 50,
     "nvd_null_retry_hours": 24,
+    "nvd_deadline_seconds": 300,
 }
 
 _DEFAULT_PAYWALLED = [

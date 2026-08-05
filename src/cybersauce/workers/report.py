@@ -168,23 +168,6 @@ def _run_locked(
     block_candidates = renderable
     enrichments = enrich.enrich_clusters(block_candidates, config, published_urls)
 
-    # A suppressed outlet is still worth reading for one thing: a primary
-    # document the published story never got. Enrich just that cluster, take
-    # the source, and emit a single line instead of republishing the story.
-    backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
-    if not dry_run and config.enrichment.get("enabled", True):
-        with httpx.Client(follow_redirects=True,
-                          headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
-            for cluster in verdict.duplicates:
-                fp = stories.match_published(
-                    cluster.label, cluster.cve_ids, story_rows, threshold)
-                if fp is None or store.story_has_source(conn, fp):
-                    continue
-                found = enrich.enrich_cluster(cluster, config, client, published_urls)
-                if found is None or not found.original_source_url:
-                    continue
-                backfills.append((fp, found.headline, found.original_source_url))
-
     # -- CVE roundup --------------------------------------------------------
     all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
     with httpx.Client() as nvd_client:
@@ -206,6 +189,20 @@ def _run_locked(
             results, cvss_map)
         if e.cve_id in floor_verdict.allowed_ids
     ])
+    # Mid-tier CVE clusters never render as story blocks (they only ever show
+    # up in the code-built roundup above), so `renderable` excludes them
+    # entirely. But such a cluster still *publishes* when at least one of its
+    # rows clears the floor, and record_published (below) must be told about
+    # every cluster that actually published or cross-run duplicate
+    # suppression and story_links silently stop covering those links. Held
+    # clusters (rows still awaiting a score) must stay out of this list: a
+    # fingerprinted-but-not-really-published cluster would be flagged
+    # duplicate on the very next run and suppressed forever once its score
+    # finally arrives.
+    published_midtier_cve_clusters = [
+        c for c in verdict.midtier
+        if c.kind == "cve" and published_cve_keys.intersection(c.keys)
+    ]
 
     if not renderable and not floor_verdict.publish_keys:
         print("quiet period: nothing cleared the publish bar")
@@ -217,6 +214,28 @@ def _run_locked(
                 "cve_expired_unscored": cve_expired_unscored,
             })
         return EXIT_OK
+
+    # A suppressed outlet is still worth reading for one thing: a primary
+    # document the published story never got. Enrich just that cluster, take
+    # the source, and emit a single line instead of republishing the story.
+    # Deferred until after the quiet-period return above: these are live HTTP
+    # fetches, and the rows behind a backfill were already marked 'duplicate'
+    # earlier in this function, so select_report_rows will never surface them
+    # again — computing this before a run that ends up not rendering would
+    # discard the backfill for good, not just defer it.
+    backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
+    if not dry_run and config.enrichment.get("enabled", True):
+        with httpx.Client(follow_redirects=True,
+                          headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
+            for cluster in verdict.duplicates:
+                fp = stories.match_published(
+                    cluster.label, cluster.cve_ids, story_rows, threshold)
+                if fp is None or store.story_has_source(conn, fp):
+                    continue
+                found = enrich.enrich_cluster(cluster, config, client, published_urls)
+                if found is None or not found.original_source_url:
+                    continue
+                backfills.append((fp, found.headline, found.original_source_url))
 
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
@@ -309,7 +328,8 @@ def _run_locked(
             return EXIT_SLACK
         print(f"posted {posted} message(s) to {config.slack_channel}")
         mdx_file, mdx_error = _publish_mdx(report, config, now)
-        stories.record_published(conn, renderable, enrichments)
+        stories.record_published(
+            conn, renderable + published_midtier_cve_clusters, enrichments)
         for fp, _headline, url in backfills:
             store.record_story_links(conn, fp, [(url, "original")])
         store.prune_stories(conn, config.stories_retention_days)

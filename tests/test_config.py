@@ -178,6 +178,7 @@ def test_v03_defaults(tmp_path):
     assert config.enrichment["nvd_enabled"] is True
     assert config.enrichment["nvd_max_per_run"] == 50
     assert config.enrichment["nvd_null_retry_hours"] == 24
+    assert config.enrichment["nvd_deadline_seconds"] == 300
     assert config.stories_retention_days == 7
     assert "nytimes.com" in config.paywalled_domains
 

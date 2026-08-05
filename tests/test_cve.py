@@ -274,6 +274,43 @@ def test_429_backs_off_and_retries_instead_of_silently_skipping(tmp_path, monkey
     conn.close()
 
 
+def test_deadline_stops_new_requests_but_keeps_results_fetched_so_far(tmp_path, monkeypatch):
+    """A sustained-429 run could otherwise sleep long enough to outlive the
+    report run lock's TTL. Once nvd_deadline_seconds has elapsed, lookup()
+    must stop issuing new HTTP requests -- but ids already fetched before the
+    deadline stay in the returned map."""
+    import itertools
+
+    conn = store.connect(tmp_path)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json=NVD_BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # time.monotonic() is called once for `start`, then once per id that
+    # reaches the deadline check. The first id sees only a small elapsed
+    # time (still fetches); every id after that sees an elapsed time past
+    # the deadline (skipped, no HTTP call).
+    times = itertools.chain([0.0, 100.0], itertools.repeat(1000.0))
+    monkeypatch.setattr(cve.time, "monotonic", lambda: next(times))
+
+    info = cve.lookup(
+        conn,
+        ["CVE-2026-1111", "CVE-2026-2222", "CVE-2026-3333"],
+        _config(tmp_path, nvd_deadline_seconds=300, nvd_max_per_run=10),
+        client,
+        sleep=lambda _: None,
+    )
+    assert len(calls) == 1                       # only the first id fetched
+    assert info["CVE-2026-1111"].cvss == 9.8      # already-fetched result kept
+    assert "CVE-2026-2222" not in info
+    assert "CVE-2026-3333" not in info
+    conn.close()
+
+
 def test_429_twice_gives_up_without_raising(tmp_path, monkeypatch):
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     conn = store.connect(tmp_path)

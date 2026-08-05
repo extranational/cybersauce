@@ -94,12 +94,20 @@ def lookup(
 ) -> dict[str, CveInfo]:
     """Cache-first CVSS/vendor lookup; at most nvd_max_per_run API calls;
     failures are skipped (a missing score renders as '—'). Cached misses
-    expire after nvd_null_retry_hours so late NVD scores are picked up."""
+    expire after nvd_null_retry_hours so late NVD scores are picked up.
+
+    Also bounded by wall-clock time (nvd_deadline_seconds): a sustained-429
+    run pacing at BACKOFF_SECONDS per id could otherwise run long enough to
+    outlive the report run lock's TTL and let a second digest start
+    concurrently. Ids not fetched before the deadline are simply absent from
+    the returned map, which the CVSS floor gate already treats as held."""
     out: dict[str, CveInfo] = {}
     now = now or datetime.now(timezone.utc)
-    budget = int(config.enrichment.get("nvd_max_per_run", 10))
+    budget = int(config.enrichment.get("nvd_max_per_run", 50))
     enabled = bool(config.enrichment.get("nvd_enabled", True))
     null_retry_hours = int(config.enrichment.get("nvd_null_retry_hours", 24))
+    deadline_seconds = float(config.enrichment.get("nvd_deadline_seconds", 300))
+    start = time.monotonic()
     api_key = os.environ.get("NVD_API_KEY", "").strip()
     headers = {"apiKey": api_key} if api_key else {}
     interval = KEYED_INTERVAL if api_key else KEYLESS_INTERVAL
@@ -112,6 +120,8 @@ def lookup(
             continue
         if not enabled or budget <= 0:
             continue
+        if time.monotonic() - start >= deadline_seconds:
+            continue  # deadline blown: stop issuing new requests, keep what's fetched
         if fetched_any:
             sleep(interval)      # between requests only; never before the first
         fetched_any = True

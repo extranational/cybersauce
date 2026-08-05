@@ -641,17 +641,29 @@ def test_fetch_readable_records_failure_host(tmp_path):
 
 def test_below_floor_cve_is_not_published_and_gets_a_disposition(pipeline_env, monkeypatch):
     """The floor must both suppress the row and record why, or the row stays
-    'pending' and is re-judged every run for 48h."""
+    'pending' and is re-judged every run for 48h.
+
+    A separate breaking story is included so the digest actually renders and
+    posts something: on its own, the below-floor CVE would take the
+    "nothing cleared the publish bar" early return, leaving `posted` empty
+    and making an "absent from posted" assertion vacuously true. With the
+    breaking story forcing a real post, the assertion actually proves the
+    CVE id was excluded from the rendered output."""
     conn, config, posted = pipeline_env
     monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
         "CVE-2026-1111": cve_mod.CveInfo("CVE-2026-1111", 3.1, "Acme", "Widget")})
     k = _add_vetted(conn, 1, "CVE-2026-1111: minor issue",
                     "https://cve.threatint.com/CVE/CVE-2026-1111")
-    _stub_triage(monkeypatch, {k: TriageResult(
-        impact=5, cluster="minor-issue", kind="cve", cve_ids=["CVE-2026-1111"])})
+    k_hot = _add_vetted(conn, 2, "Ivanti exploited", "https://x.test/hot")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=5, cluster="minor-issue", kind="cve",
+                        cve_ids=["CVE-2026-1111"]),
+        k_hot: TriageResult(impact=9, cluster="ivanti", kind="exploit-activity"),
+    })
     assert report.run([], config, conn) == 0
     row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
     assert row["disposition"] == "below_floor"
+    assert posted                                    # digest actually rendered
     assert all("CVE-2026-1111" not in p for p in posted)
 
 

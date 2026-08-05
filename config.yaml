@@ -99,6 +99,9 @@ enrichment:
   nvd_null_retry_hours: 24  # a cached *miss* expires after this many hours;
                             # NVD often has no score on disclosure day, and
                             # without a retry that null would be permanent
+  nvd_deadline_seconds: 300 # wall-clock cap on lookup(); a sustained-429 run
+                            # backing off at BACKOFF_SECONDS per id could
+                            # otherwise stall past the report run lock's TTL
 
 # Published-story memory window for duplicate suppression
 stories_retention_days: 7
