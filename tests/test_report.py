@@ -637,3 +637,77 @@ def test_fetch_readable_records_failure_host(tmp_path):
     assert enrich_mod.fetch_readable(
         "https://www.darkreading.com/a/b", client, cfg) is None
     assert enrich_mod.FETCH_FAILURES == {"darkreading.com": 1}
+
+
+def test_below_floor_cve_is_not_published_and_gets_a_disposition(pipeline_env, monkeypatch):
+    """The floor must both suppress the row and record why, or the row stays
+    'pending' and is re-judged every run for 48h."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-1111": cve_mod.CveInfo("CVE-2026-1111", 3.1, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-1111: minor issue",
+                    "https://cve.threatint.com/CVE/CVE-2026-1111")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="minor-issue", kind="cve", cve_ids=["CVE-2026-1111"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "below_floor"
+
+
+def test_unscored_cve_is_held_as_pending(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k = _add_vetted(conn, 1, "CVE-2026-2222: unknown severity",
+                    "https://cve.threatint.com/CVE/CVE-2026-2222")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="unknown-sev", kind="cve", cve_ids=["CVE-2026-2222"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "pending"
+
+
+def test_above_floor_cve_publishes_and_is_marked_reported(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-3333": cve_mod.CveInfo("CVE-2026-3333", 8.2, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-3333: serious flaw",
+                    "https://cve.threatint.com/CVE/CVE-2026-3333")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="serious-flaw", kind="cve", cve_ids=["CVE-2026-3333"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "reported"
+    assert "CVE-2026-3333" in posted[0]
+
+
+def test_discard_band_cve_is_not_republished_as_reported(pipeline_env, monkeypatch):
+    """The original defect: discard rows were marked low_impact, then
+    mark_reported overwrote it because cve_rows ignored verdict.discard.
+    The CVSS score is deliberately high to prove the discard verdict wins."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-4444": cve_mod.CveInfo("CVE-2026-4444", 9.9, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-4444: trivial",
+                    "https://cve.threatint.com/CVE/CVE-2026-4444")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=2, cluster="trivial-thing", kind="cve", cve_ids=["CVE-2026-4444"])})
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "low_impact"
+
+
+def test_run_summary_reports_floor_counters(pipeline_env, monkeypatch):
+    import json
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k = _add_vetted(conn, 1, "CVE-2026-2222: unknown severity",
+                    "https://cve.threatint.com/CVE/CVE-2026-2222")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="unknown-sev", kind="cve", cve_ids=["CVE-2026-2222"])})
+    assert report.run([], config, conn) == 0
+    summary = json.loads(conn.execute(
+        "SELECT summary FROM runs WHERE kind='report' ORDER BY id DESC LIMIT 1"
+    ).fetchone()["summary"])
+    assert summary["cve_held_unscored"] == 1
+    assert summary["cve_below_floor"] == 0
+    assert "cve_expired_unscored" in summary

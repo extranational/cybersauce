@@ -58,6 +58,8 @@ def _run_locked(
     from cybersauce.pipeline import cve, enrich, policy, render, stories, triage
 
     now = datetime.now(timezone.utc)
+    cve_expired_unscored = store.count_expiring_cve(
+        conn, config.report_freshness_hours, now)
     rows, expired = store.select_report_rows(
         conn, config.report_freshness_hours, now=now, expire=not dry_run
     )
@@ -128,17 +130,29 @@ def _run_locked(
     # Mid-tier CVE records live only in the code-built roundup, never as
     # story blocks; a breaking-tier CVE cluster still gets a block, so its
     # rows are kept out of the roundup to avoid a duplicate entry.
-    publish_list = verdict.breaking + verdict.midtier
+    # Mid-tier CVE clusters are never in publish_list: they carry no story
+    # block (kind != "cve" below) and publication is decided solely by the
+    # floor gate, not the impact-only policy band -- otherwise a held or
+    # below-floor row would still ride along here and mark_reported would
+    # overwrite its disposition.
+    publish_list = verdict.breaking + [c for c in verdict.midtier if c.kind != "cve"]
     breaking_keys = {k for c in verdict.breaking for k in c.keys}
+    # Rows the discard verdict rejected must not reappear here: they are
+    # marked low_impact above, and mark_reported would otherwise overwrite it.
+    discard_keys = {k for c in verdict.discard for k in c.keys}
     cve_rows = [
         r for r in rows
         if results.get(r["key"]) and results[r["key"]].kind == "cve"
         and r["key"] not in breaking_keys
+        and r["key"] not in discard_keys
     ]
     if not publish_list and not cve_rows:
         print("quiet period: nothing cleared the publish bar")
         if not dry_run:
-            store.record_run(conn, "report", {"items": len(rows), "posted_messages": 0})
+            store.record_run(conn, "report", {
+                "items": len(rows), "posted_messages": 0,
+                "cve_expired_unscored": cve_expired_unscored,
+            })
         return EXIT_OK
 
     # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
@@ -166,8 +180,31 @@ def _run_locked(
     # -- CVE roundup --------------------------------------------------------
     all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
     with httpx.Client() as nvd_client:
-        cvss_map = cve.lookup(conn, all_ids, config, nvd_client)
-    cve_roundup = cve.build_roundup(cve.entries_from_items(cve_rows, results, cvss_map))
+        cvss_map = cve.lookup(conn, all_ids, config, nvd_client, now=now)
+    # nvd_enabled: false disables the gate rather than emptying the section.
+    floor = (float(config.publishing.get("cve_cvss_floor", 6.0))
+             if config.enrichment.get("nvd_enabled", True) else None)
+    floor_verdict = cve.apply_floor(cve_rows, results, cvss_map, floor)
+    if not dry_run:
+        store.set_disposition(conn, floor_verdict.below_floor_keys, "below_floor")
+    published_cve_keys = set(floor_verdict.publish_keys)
+    cve_roundup = cve.build_roundup([
+        e for e in cve.entries_from_items(
+            [r for r in cve_rows if r["key"] in published_cve_keys],
+            results, cvss_map)
+        if e.cve_id in floor_verdict.allowed_ids
+    ])
+
+    if not publish_list and not floor_verdict.publish_keys:
+        print("quiet period: nothing cleared the publish bar")
+        if not dry_run:
+            store.record_run(conn, "report", {
+                "items": len(rows), "posted_messages": 0,
+                "cve_held_unscored": len(floor_verdict.hold_keys),
+                "cve_below_floor": len(floor_verdict.below_floor_keys),
+                "cve_expired_unscored": cve_expired_unscored,
+            })
+        return EXIT_OK
 
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
@@ -218,9 +255,8 @@ def _run_locked(
     if not report or report.strip() == NO_RELEVANT_ITEMS:
         report = NO_RELEVANT_ITEMS
 
-    published_keys = [k for c in publish_list for k in c.keys] + [
-        r["key"] for r in cve_rows
-    ]
+    published_keys = [k for c in publish_list for k in c.keys] + list(
+        floor_verdict.publish_keys)
 
     if dry_run:
         print("\n--- report (dry run, not posted) ---\n")
@@ -273,6 +309,10 @@ def _run_locked(
         "midtier": len(verdict.midtier),
         "duplicates": len(verdict.duplicates),
         "discarded": len(verdict.discard),
+        "cve_published": len(floor_verdict.publish_keys),
+        "cve_held_unscored": len(floor_verdict.hold_keys),
+        "cve_below_floor": len(floor_verdict.below_floor_keys),
+        "cve_expired_unscored": cve_expired_unscored,
         "stories_with_source": sum(
             1 for e in enrichments.values() if e.original_source_url),
         "stories_without_source": sum(

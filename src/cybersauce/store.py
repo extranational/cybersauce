@@ -303,6 +303,23 @@ def _row_to_item(row: sqlite3.Row) -> Item:
     )
 
 
+def count_expiring_cve(
+    conn: sqlite3.Connection, freshness_hours: int, now: datetime
+) -> int:
+    """Pending kind='cve' rows about to be expired by select_report_rows.
+
+    Held-for-a-score rows sit in this pool, so a rising count means the NVD
+    lookup budget is starving the floor rather than the floor rejecting work.
+    """
+    cutoff = (now - timedelta(hours=freshness_hours)).isoformat()
+    return conn.execute(
+        "SELECT COUNT(*) FROM items"
+        " WHERE status = 'vetted' AND disposition = 'pending'"
+        "   AND kind = 'cve' AND first_seen < ?",
+        (cutoff,),
+    ).fetchone()[0]
+
+
 def select_report_rows(
     conn: sqlite3.Connection,
     freshness_hours: int,
