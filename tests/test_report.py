@@ -652,6 +652,7 @@ def test_below_floor_cve_is_not_published_and_gets_a_disposition(pipeline_env, m
     assert report.run([], config, conn) == 0
     row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
     assert row["disposition"] == "below_floor"
+    assert all("CVE-2026-1111" not in p for p in posted)
 
 
 def test_unscored_cve_is_held_as_pending(pipeline_env, monkeypatch):
@@ -711,3 +712,70 @@ def test_run_summary_reports_floor_counters(pipeline_env, monkeypatch):
     assert summary["cve_held_unscored"] == 1
     assert summary["cve_below_floor"] == 0
     assert "cve_expired_unscored" in summary
+
+
+def test_mixed_cluster_top_cve_research_row_gets_reported(pipeline_env, monkeypatch):
+    """A mid-tier cluster whose top (highest-impact) row is kind='cve' also
+    holds a kind='research' row sharing the same cluster label. The cluster
+    is excluded from renderable/publish_list rendering because its kind is
+    'cve', but the research row must still get a disposition -- it must not
+    be left 'pending' to silently re-triage every run.
+
+    An unrelated breaking story is included so the run has renderable content
+    and reaches the main path instead of the early quiet-period return --
+    otherwise nothing would be marked at all and the research row's
+    disposition couldn't be checked."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k_cve = _add_vetted(conn, 1, "CVE-2026-9001: mixed cluster top", "https://x.test/cve")
+    k_research = _add_vetted(conn, 2, "Related research note", "https://x.test/research")
+    k_other = _add_vetted(conn, 3, "Unrelated breaking story", "https://x.test/other")
+    _stub_triage(monkeypatch, {
+        k_cve: TriageResult(impact=6, cluster="mixed-cluster", kind="cve",
+                            cve_ids=["CVE-2026-9001"]),
+        k_research: TriageResult(impact=4, cluster="mixed-cluster", kind="research"),
+        k_other: TriageResult(impact=9, cluster="other-story", kind="breach"),
+    })
+    assert report.run([], config, conn) == 0
+    dispo = {r["key"]: r["disposition"] for r in conn.execute("SELECT key, disposition FROM items")}
+    assert dispo[k_research] == "reported"
+    assert dispo[k_research] != "pending"
+
+
+def test_mixed_cluster_top_non_cve_below_floor_cve_row_stays_below_floor(pipeline_env, monkeypatch):
+    """Mirror case: a mid-tier cluster whose top row is NOT kind='cve' also
+    holds a below-floor kind='cve' row sharing the same cluster label. The
+    cluster (kind != 'cve') is renderable/published, but the CVE row's own
+    disposition must come from the floor gate, not from mark_reported riding
+    along via the cluster's publish_list membership."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-9002": cve_mod.CveInfo("CVE-2026-9002", 3.0, "Acme", "Widget")})
+    k_top = _add_vetted(conn, 1, "Advisory headline", "https://x.test/top")
+    k_cve = _add_vetted(conn, 2, "CVE-2026-9002: minor issue", "https://x.test/cve")
+    _stub_triage(monkeypatch, {
+        k_top: TriageResult(impact=6, cluster="mirror-cluster", kind="advisory"),
+        k_cve: TriageResult(impact=4, cluster="mirror-cluster", kind="cve",
+                            cve_ids=["CVE-2026-9002"]),
+    })
+    assert report.run([], config, conn) == 0
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k_cve,)).fetchone()
+    assert row["disposition"] == "below_floor"
+
+
+def test_run_summary_cve_published_count_on_main_path(pipeline_env, monkeypatch):
+    """Every existing floor test that inspects the run summary exits through
+    the early quiet-period return (no renderable clusters, no publishable
+    CVE), so cve_published has never been exercised on the main summary-build
+    path. An above-floor CVE with no other content clears floor_verdict.publish_keys,
+    which is enough on its own to skip that early return."""
+    conn, config, posted = pipeline_env
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {
+        "CVE-2026-9003": cve_mod.CveInfo("CVE-2026-9003", 8.5, "Acme", "Widget")})
+    k = _add_vetted(conn, 1, "CVE-2026-9003: serious flaw",
+                    "https://cve.threatint.com/CVE/CVE-2026-9003")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=5, cluster="serious-flaw2", kind="cve", cve_ids=["CVE-2026-9003"])})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["cve_published"] == 1
