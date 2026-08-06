@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
 import httpx
@@ -108,12 +108,24 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
 
 
 @dataclass
+class Sighting:
+    """One outside-corpus URL seen while enriching a story.
+
+    origin is 'result' (a search hit) or 'citation' (a link the fetched page
+    attributed as its source). Both pools are already paywall-filtered.
+    """
+    url: str
+    origin: str
+
+
+@dataclass
 class Enrichment:
     headline: str
     tldr: str
     bullets: list[str]
     best_coverage_url: str | None
     original_source_url: str | None
+    sightings: list[Sighting] = field(default_factory=list)
 
 
 def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> list[str]:
@@ -236,12 +248,18 @@ def enrich_cluster(
         if original:
             original = sourcing.rewrite_url(original, page_links)
 
+        # Both pools are already paywall-filtered above; recording them is
+        # free — discovery pays for no extra network calls.
+        sightings = [Sighting(url=r.url, origin="result") for r in results]
+        sightings += [Sighting(url=c.url, origin="citation") for c in attributions]
+
         return Enrichment(
             headline=headline.strip(),
             tldr=tldr.strip(),
             bullets=bullets,
             best_coverage_url=coverage,
             original_source_url=original,
+            sightings=sightings,
         )
     except Exception as e:
         print(f"enrich: {cluster.label} failed ({e}); falling back")
