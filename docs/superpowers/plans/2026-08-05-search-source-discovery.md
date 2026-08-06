@@ -286,65 +286,71 @@ Expected: PASS, 2 tests
 Append to `tests/test_enrich.py`:
 
 ```python
-def test_enrich_cluster_collects_sightings_from_both_pools(tmp_path, monkeypatch):
-    """Search results and attributed citations both become sightings."""
+@pytest.fixture
+def enrich_env(tmp_path, monkeypatch):
+    """A cluster ready to enrich, with the LLM call and prompt file stubbed."""
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
     monkeypatch.setattr(
         enrich, "synthesize",
         lambda *a, **k: '{"headline": "H", "tldr": "T", "bullets": []}')
     (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts" / "enrich.md").write_text("{material}{attributions}{candidate_urls}{label}{cve_ids}")
-
-    article = ("<p>Researchers at Acme Labs "
-               "<a href='https://acme.example/report'>published an advisory</a> "
-               "describing the flaw.</p>")
-
-    def handler(request):
-        if "brave.com" in str(request.url):
-            return httpx.Response(200, json={"web": {"results": [
-                {"url": "https://outlet.test/story", "title": "T", "description": "D"}]}})
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=article)
-
+    (tmp_path / "prompts" / "enrich.md").write_text(
+        "{material}{attributions}{candidate_urls}{label}{cve_ids}")
     cluster = Cluster(label="acme-breach", impact=8, kind="breach", cve_ids=[],
                       keys=["k1"], rows=[{"title": "t", "link": "https://feed.test/x",
                                           "summary": "s", "raw_html": "", "source": "Feed"}])
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    result = enrich.enrich_cluster(cluster, _config(tmp_path), client)
+    return cluster, _config(tmp_path)
+
+
+def _enrich_handler(search_urls: list[str], article_html: str):
+    """MockTransport handler: Brave returns search_urls, any page returns HTML."""
+    def handler(request):
+        if "brave.com" in str(request.url):
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": u, "title": "T", "description": "D"} for u in search_urls]}})
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=article_html)
+    return handler
+
+
+ACME_ARTICLE = ("<p>Researchers at Acme Labs "
+                "<a href='https://acme.example/report'>published an advisory</a> "
+                "describing the flaw.</p>")
+
+
+def test_enrich_cluster_collects_sightings_from_both_pools(enrich_env):
+    """Search results and attributed citations both become sightings."""
+    cluster, config = enrich_env
+    client = httpx.Client(transport=httpx.MockTransport(
+        _enrich_handler(["https://outlet.test/story"], ACME_ARTICLE)))
+
+    result = enrich.enrich_cluster(cluster, config, client)
 
     by_origin = {(s.url, s.origin) for s in result.sightings}
     assert ("https://outlet.test/story", "result") in by_origin
     assert ("https://acme.example/report", "citation") in by_origin
 
 
-def test_paywalled_urls_never_become_sightings(tmp_path, monkeypatch):
-    """Both pools are filtered upstream; sightings must inherit that."""
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
-    monkeypatch.setattr(
-        enrich, "synthesize",
-        lambda *a, **k: '{"headline": "H", "tldr": "T", "bullets": []}')
-    (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts" / "enrich.md").write_text("{material}{attributions}{candidate_urls}{label}{cve_ids}")
+def test_paywalled_urls_never_become_sightings(enrich_env):
+    """Both pools are filtered upstream; sightings must inherit that.
 
-    article = ("<p>Researchers at Paywalled Times "
-               "<a href='https://paywalled.test/report'>published an advisory</a> "
-               "describing the flaw.</p>")
-
-    def handler(request):
-        if "brave.com" in str(request.url):
-            return httpx.Response(200, json={"web": {"results": [
-                {"url": "https://paywalled.test/story", "title": "T", "description": "D"}]}})
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=article)
-
-    config = _config(tmp_path)
+    The clean URL is asserted present so this test fails if collection
+    silently stops working — an all-paywalled fixture would pass vacuously.
+    """
+    cluster, config = enrich_env
     config.paywalled_domains = ["paywalled.test"]
-    cluster = Cluster(label="acme-breach", impact=8, kind="breach", cve_ids=[],
-                      keys=["k1"], rows=[{"title": "t", "link": "https://feed.test/x",
-                                          "summary": "s", "raw_html": "", "source": "Feed"}])
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = httpx.Client(transport=httpx.MockTransport(_enrich_handler(
+        ["https://paywalled.test/story", "https://outlet.test/story"],
+        ACME_ARTICLE)))
+
     result = enrich.enrich_cluster(cluster, config, client)
 
-    assert all("paywalled.test" not in s.url for s in result.sightings)
+    urls = {s.url for s in result.sightings}
+    assert "https://outlet.test/story" in urls   # collection is working...
+    assert not any("paywalled.test" in u for u in urls)  # ...and still excludes
 ```
+
+`pytest` must be imported at the top of `tests/test_enrich.py` — it already is.
 
 - [ ] **Step 6: Run it to verify it fails**
 
@@ -1122,8 +1128,7 @@ def test_search_accepts_a_wider_freshness(monkeypatch):
 Append to `tests/test_discovery.py`:
 
 ```python
-@pytest.mark.asyncio
-async def test_backfill_records_sightings_and_is_idempotent(conn, monkeypatch):
+def test_backfill_records_sightings_and_is_idempotent(conn, monkeypatch):
     from cybersauce.discovery import backfill
 
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
@@ -1149,8 +1154,7 @@ async def test_backfill_records_sightings_and_is_idempotent(conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 1
 
 
-@pytest.mark.asyncio
-async def test_backfill_respects_the_limit(conn, monkeypatch):
+def test_backfill_respects_the_limit(conn, monkeypatch):
     from cybersauce.discovery import backfill
 
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
