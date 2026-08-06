@@ -123,9 +123,14 @@ The primary key is the dedup: one story citing a domain five times records once.
 — it handles multi-part suffixes (`co.uk`, `com.au`) correctly.
 
 Retention: pruned at `items_retention_days` (90) alongside the existing
-`prune_story_links` call. Deliberately far longer than `stories_retention_days`
-(7) — the threshold needs a long accumulation window, which is precisely what
-`min_sightings: 2` never had.
+`prune_story_links` call — deliberately far longer than `stories_retention_days`
+(7), because a threshold counting distinct stories needs many stories to have
+accumulated before it can fire.
+
+Ninety days is a floor, not a ceiling on the signal: unlike `story_links`, which
+exists to suppress re-linking and is worthless once stale, a sighting's value is
+cumulative. If domains prove to cross the threshold slowly in practice, this
+retention is the first knob to raise.
 
 ### Why the threshold means more here
 
@@ -229,6 +234,9 @@ that prompt: `covered 4 of our stories (e.g. "sonicwall-sma1000-zero-day")`.
 
 ```yaml
 discovery:
+  link_extraction:
+    enabled: true
+    min_sightings: 1        # was 2 — unreachable at current volume; see below
   search_results:
     enabled: true
     min_stories: 3          # distinct published stories before proposing
@@ -239,8 +247,10 @@ discovery:
 ```
 
 `min_stories: 3` — three distinct published stories over a 90-day window is a
-pattern rather than a coincidence, and unlike `min_sightings: 2` it is
-reachable.
+pattern rather than a coincidence, and unlike the old `min_sightings: 2` it is
+reachable. The two thresholds are not comparable: 3 here counts distinct
+*stories* against a signal that produces several results per run, while 2 there
+counted distinct *articles* against a signal that produces two per month.
 
 ### Error handling
 
@@ -302,6 +312,46 @@ patterns.
   `ConfigError`.
 - **backfill** — respects the cap, uses the widened freshness, and a second run
   adds no rows.
+- **link_extraction threshold** — a candidate with one vetted link observation
+  promotes to `pending`; the six existing `seen` rows promote on the next
+  `discover` run.
+
+## Folded in: lowering `link_extraction.min_sightings` to 1
+
+A one-line config change, included here because it shares the goal and the test
+surface.
+
+At current volume the threshold of 2 is unreachable — roughly two link
+observations per month against a 90-day retention window, so the same URL being
+cited twice effectively never happens. It is not filtering a stream; there is no
+stream. Its only present effect is stranding all six candidates at `seen`, where
+nothing can act on them and the discover -> curate -> approve path has never once
+executed end to end.
+
+Lowering it to 1 gives up little that was real. The corroboration property was
+already weak: `COUNT(DISTINCT evidence)` counts distinct *articles*, so two
+posts from one prolific source already satisfied it. Independent corroboration
+was never actually enforced.
+
+What replaces it is the filter that was always doing the work — `curate` fetches
+30 days of history, computes novelty/scoop/cadence against the corpus, and asks
+the model for a verdict against criteria that already reject aggregator spam,
+marketing accounts, and general-news outlets. A weak candidate costs one LLM
+call and a rejection.
+
+Cost is bounded on both sides: inflow is ~2 candidates/month at current
+extraction rates, and `curation.max_per_run: 10` caps the drain regardless. If
+extraction volume ever rises sharply — a source switching to full-text RSS would
+do it — the queue lengthens rather than the spend spiking, and the threshold can
+go back up.
+
+Immediate effect on the next `discover` run: candidates 1-6 (`@jonasLyk`,
+`@fabian_bader`, `@rahulgovind517`, `@hash_kitten`, `cisa.gov` STIX,
+`r/CryptoCurrency`) move `seen -> pending` and enter curate. Expect most to be
+rejected — two are Twitter handles that cannot be fetched with nitter disabled,
+and the STIX XML is not a feed. That is a useful first exercise of the gate
+regardless of outcome, and it is the first real test of `curate` against live
+candidates.
 
 ## Scope
 
@@ -310,10 +360,9 @@ Out of scope, stated so the spec does not overpromise:
 - **This does not open the beat.** It widens the loop from "what my sources link
   to" to "who else covers what my sources report." Territory the corpus never
   touches still arrives only through `inbox`.
-- **`link_extraction` is left alone.** Its `min_sightings: 2` remains
-  unreachable at current volume; whether to lower it is a separate decision.
-- **The six stranded `seen` candidates are not addressed.** Unsticking them means
-  changing `link_extraction`'s threshold, which is independent of this work.
+- **`link_extraction`'s extraction logic is unchanged.** Only its threshold
+  moves. It still mines teaser HTML for three shapes, and still finds almost
+  nothing — this work routes around that rather than fixing it.
 - **No change to nitter, or to the empty-feed hole in `parse_feed_bytes`** that
   makes an anti-bot page parse as a successful empty fetch. Both are real, both
   are separate.
