@@ -342,6 +342,9 @@ def _run_locked(
             store.record_story_links(conn, fp, [(url, "original")])
         store.prune_stories(conn, config.stories_retention_days)
         store.prune_story_links(conn, config.stories_retention_days)
+        # 90 days, not stories_retention_days: a sighting's value is
+        # cumulative, unlike a story link, which is worthless once stale.
+        store.prune_sightings(conn, config.items_retention_days)
 
     store.mark_reported(conn, published_keys)
     summary = {

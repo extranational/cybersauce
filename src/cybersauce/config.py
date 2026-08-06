@@ -26,14 +26,20 @@ _REQUIRED_KEYS = (
 
 # Adapters the discovery: section may reference. Kept static (rather than
 # importing the adapter registry) so config loading stays import-light.
-KNOWN_ADAPTERS = {"link_extraction", "inbox"}
+KNOWN_ADAPTERS = {"link_extraction", "inbox", "search_results"}
 
 # Keys read into Source fields directly; anything else lands in Source.extra.
 _SOURCE_FIELDS = {"name", "type", "url", "enabled", "tags"}
 
 _DEFAULT_DISCOVERY = {
-    "link_extraction": {"enabled": True, "min_sightings": 2},
+    "link_extraction": {"enabled": True, "min_sightings": 1},
     "inbox": {"enabled": True},
+    "search_results": {
+        "enabled": True,
+        "min_stories": 3,
+        "resolve_retry_hours": 24,
+        "max_resolutions_per_run": 10,
+    },
 }
 
 _DEFAULT_CURATION = {

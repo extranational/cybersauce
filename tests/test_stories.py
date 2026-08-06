@@ -152,3 +152,31 @@ def test_record_published_without_enrichment_records_row_links(tmp_path):
     assert store.published_urls(conn) == {"https://outlet.test/a"}
     assert store.story_has_source(conn, stories.fingerprint("story", [])) is False
     conn.close()
+
+
+def test_record_published_persists_sightings_under_the_story_fingerprint(conn):
+    from cybersauce.pipeline.enrich import Enrichment, Sighting
+    from cybersauce.pipeline.triage import Cluster
+
+    cluster = Cluster(label="acme-breach", impact=8, kind="breach",
+                      cve_ids=["CVE-2026-1"], keys=["k1"],
+                      rows=[{"link": "https://feed.test/x"}])
+    enrichment = Enrichment(
+        headline="H", tldr="T", bullets=[],
+        best_coverage_url=None, original_source_url=None,
+        sightings=[Sighting(url="https://outlet.test/a", origin="result")])
+
+    stories.record_published(conn, [cluster], {"acme-breach": enrichment})
+
+    row = conn.execute("SELECT fingerprint, domain FROM discovery_sightings").fetchone()
+    assert row["fingerprint"] == stories.fingerprint("acme-breach", ["CVE-2026-1"])
+    assert row["domain"] == "outlet.test"
+
+
+def test_record_published_without_enrichment_records_no_sightings(conn):
+    from cybersauce.pipeline.triage import Cluster
+
+    cluster = Cluster(label="quiet-story", impact=5, kind="other", cve_ids=[],
+                      keys=["k1"], rows=[{"link": "https://feed.test/x"}])
+    stories.record_published(conn, [cluster], {})
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0

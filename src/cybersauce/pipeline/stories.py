@@ -106,3 +106,7 @@ def record_published(
                     links.append((row["link"], "coverage"))
                     break
         store.record_story_links(conn, fp, links)
+        if enrichment is not None and enrichment.sightings:
+            store.record_sightings(
+                conn, fp, [(s.url, s.origin) for s in enrichment.sightings]
+            )

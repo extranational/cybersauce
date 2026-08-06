@@ -231,3 +231,78 @@ def test_enrich_cluster_excludes_already_published_url(tmp_path, monkeypatch):
     result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client,
                                    published={"https://corp.test/story"})
     assert result.best_coverage_url is None
+
+
+def test_enrichment_defaults_to_no_sightings():
+    e = enrich.Enrichment(headline="h", tldr="t", bullets=[],
+                          best_coverage_url=None, original_source_url=None)
+    assert e.sightings == []
+
+
+def test_sighting_carries_url_and_origin():
+    s = enrich.Sighting(url="https://outlet.test/a", origin="result")
+    assert (s.url, s.origin) == ("https://outlet.test/a", "result")
+
+
+@pytest.fixture
+def enrich_env(tmp_path, monkeypatch):
+    """A cluster ready to enrich, with the LLM call and prompt file stubbed."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    monkeypatch.setattr(
+        enrich, "synthesize",
+        lambda *a, **k: '{"headline": "H", "tldr": "T", "bullets": []}')
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "enrich.md").write_text(
+        "---USER---\n{material}{attributions}{candidate_urls}{label}{cve_ids}")
+    cluster = Cluster(label="acme-breach", impact=8, kind="breach", cve_ids=[],
+                      keys=["k1"], rows=[{"title": "t", "link": "https://feed.test/x",
+                                          "summary": "s", "raw_html": "", "source": "Feed"}])
+    return cluster, _config(tmp_path)
+
+
+def _enrich_handler(search_urls: list[str], article_html: str):
+    """MockTransport handler: Brave returns search_urls, any page returns HTML."""
+    def handler(request):
+        if "brave.com" in str(request.url):
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": u, "title": "T", "description": "D"} for u in search_urls]}})
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=article_html)
+    return handler
+
+
+ACME_ARTICLE = ("<p>Researchers at Acme Labs "
+                "<a href='https://acme.example/report'>published an advisory</a> "
+                "describing the flaw.</p>")
+
+
+def test_enrich_cluster_collects_sightings_from_both_pools(enrich_env):
+    """Search results and attributed citations both become sightings."""
+    cluster, config = enrich_env
+    client = httpx.Client(transport=httpx.MockTransport(
+        _enrich_handler(["https://outlet.test/story"], ACME_ARTICLE)))
+
+    result = enrich.enrich_cluster(cluster, config, client)
+
+    by_origin = {(s.url, s.origin) for s in result.sightings}
+    assert ("https://outlet.test/story", "result") in by_origin
+    assert ("https://acme.example/report", "citation") in by_origin
+
+
+def test_paywalled_urls_never_become_sightings(enrich_env):
+    """Both pools are filtered upstream; sightings must inherit that.
+
+    The clean URL is asserted present so this test fails if collection
+    silently stops working — an all-paywalled fixture would pass vacuously.
+    """
+    cluster, config = enrich_env
+    config.paywalled_domains = ["paywalled.test"]
+    client = httpx.Client(transport=httpx.MockTransport(_enrich_handler(
+        ["https://paywalled.test/story", "https://outlet.test/story"],
+        ACME_ARTICLE)))
+
+    result = enrich.enrich_cluster(cluster, config, client)
+
+    urls = {s.url for s in result.sightings}
+    assert "https://outlet.test/story" in urls   # collection is working...
+    assert not any("paywalled.test" in u for u in urls)  # ...and still excludes

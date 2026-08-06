@@ -56,7 +56,17 @@ def run(
     config: Config,
     conn: sqlite3.Connection,
     dry_run: bool = False,
+    backfill: int | None = None,
 ) -> int:
+    if backfill is not None:
+        from cybersauce.discovery import backfill as backfill_mod
+
+        count = backfill_mod.run(conn, config, backfill, dry_run=dry_run)
+        if dry_run:
+            print(f"dry run: would backfill {count} story/stories; nothing persisted")
+        else:
+            print(f"backfilled {count} story/stories")
+        return EXIT_OK
     if not runlock.acquire(conn, "discover"):
         print("another discover run in progress; exiting")
         return EXIT_OK
@@ -94,8 +104,9 @@ def _run_locked(
 
     touched = store.merge_vetted_observations(conn, known_source_urls(sources))
     thresholds = {
-        "link": int(config.discovery.get("link_extraction", {}).get("min_sightings", 2)),
-        "inbox": 1,  # user-vouched: promote immediately
+        "link": int(config.discovery.get("link_extraction", {}).get("min_sightings", 1)),
+        "inbox": 1,   # user-vouched: promote immediately
+        "search": 1,  # the adapter already applied min_stories
     }
     promoted = store.promote_candidates(conn, thresholds)
     for cand in promoted:

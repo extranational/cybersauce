@@ -50,7 +50,7 @@ class Observation:
     kind: str        # one of PLATFORM_KINDS
     handle: str
     url: str         # canonical URL for the candidate
-    provenance: str  # adapter name family: link | inbox | graph | endorsement
+    provenance: str  # adapter name family: link | inbox | graph | endorsement | search
     evidence: str    # one human-readable line, e.g. "linked from <article url>"
     weight: float = 1.0
 
@@ -68,7 +68,8 @@ class Config:
     report_freshness_hours: int = 48
     items_retention_days: int = 90
     # Per-adapter blocks, e.g. {"link_extraction": {"enabled": True,
-    # "min_sightings": 2}, "inbox": {"enabled": True}}
+    # "min_sightings": 1}, "inbox": {"enabled": True},
+    # "search_results": {"enabled": True, "min_stories": 3}}
     discovery: dict = field(default_factory=dict)
     # {"max_per_run": 10, "history_days": 30, "title_similarity": 0.6,
     #  "model": optional override}

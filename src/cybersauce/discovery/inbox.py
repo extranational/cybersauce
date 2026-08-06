@@ -9,13 +9,14 @@ candidates promote to pending immediately (threshold 1).
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
 from cybersauce import store
 from cybersauce.discovery import DiscoveryContext, adapter
+from cybersauce.discovery.feeds import feed_links
 from cybersauce.discovery.link_extraction import (
     FEED_HREF_RE,
     REDDIT_RE,
@@ -91,16 +92,9 @@ async def _autodiscover(
 
     soup = BeautifulSoup(resp.text, "html.parser")
     observations: list[Observation] = []
-    seen_urls: set[str] = set()
 
-    for link in soup.find_all("link", rel="alternate"):
-        type_ = link.get("type") or ""
-        href = link.get("href") or ""
-        if href and ("rss" in type_ or "atom" in type_):
-            feed_url = urljoin(url, href)
-            if feed_url.lower() not in seen_urls:
-                seen_urls.add(feed_url.lower())
-                observations.append(_ob("rss", _domain(url), feed_url, drop_text))
+    for feed_url in feed_links(soup, url):
+        observations.append(_ob("rss", _domain(url), feed_url, drop_text))
 
     # rel-me profile links: the site vouching for its own social presence
     for a in soup.find_all(["a", "link"], rel="me"):

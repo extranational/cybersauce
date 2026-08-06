@@ -47,3 +47,28 @@ def test_strip_paywalled():
                for r in BRAVE_BODY["web"]["results"]]
     kept = websearch.strip_paywalled(results, ["nytimes.com"])
     assert [r.url for r in kept] == ["https://www.bleepingcomputer.com/a"]
+
+
+def test_search_defaults_to_past_week(monkeypatch):
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    seen = {}
+
+    def handler(request):
+        seen["freshness"] = request.url.params.get("freshness")
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    websearch.search("q", httpx.Client(transport=httpx.MockTransport(handler)))
+    assert seen["freshness"] == "pw"
+
+
+def test_search_accepts_a_wider_freshness(monkeypatch):
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    seen = {}
+
+    def handler(request):
+        seen["freshness"] = request.url.params.get("freshness")
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    websearch.search("q", httpx.Client(transport=httpx.MockTransport(handler)),
+                     freshness="pm")
+    assert seen["freshness"] == "pm"
