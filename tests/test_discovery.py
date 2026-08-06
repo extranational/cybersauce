@@ -314,6 +314,63 @@ async def test_page_without_a_feed_is_permanent(conn):
     assert scratch["resolved"]["nofeed.test"] == {"feed": None}
 
 
+async def test_redirect_to_blocked_domain_yields_nothing(conn):
+    # sneaky.test redirects to github.com, which is on the blocklist. The
+    # sighted domain must not get credit for a feed that actually lives on a
+    # blocked host.
+    _sight(conn, "sneaky.test", 2)
+    scratch = {}
+
+    def handler(request):
+        if request.url.host == "sneaky.test":
+            return httpx.Response(301, headers={"location": "https://github.com/feed"})
+        return httpx.Response(200, text=FEED_PAGE)
+
+    ctx = _ctx(conn, _search_config(), handler, scratch=scratch)
+    assert await ADAPTERS["search_results"](ctx) == []
+    assert scratch["resolved"]["sneaky.test"] == {"feed": None}
+
+
+async def test_redirect_to_allowed_domain_uses_feed_host_as_handle(conn):
+    # sneaky.test redirects to real-outlet.test, which is not blocked/known.
+    # The candidate must be named after the host that will actually be
+    # fetched, not the sighted domain.
+    _sight(conn, "sneaky.test", 2)
+    scratch = {}
+
+    def handler(request):
+        if request.url.host == "sneaky.test":
+            return httpx.Response(301, headers={"location": "https://real-outlet.test/"})
+        return httpx.Response(200, text=FEED_PAGE)
+
+    ctx = _ctx(conn, _search_config(), handler, scratch=scratch)
+    obs = await ADAPTERS["search_results"](ctx)
+    assert len(obs) == 1
+    assert obs[0].handle == "real-outlet.test"
+    assert obs[0].url == "https://real-outlet.test/feed"
+    assert scratch["resolved"]["sneaky.test"]["feed"] == "https://real-outlet.test/feed"
+
+
+async def test_max_resolutions_per_run_caps_http_attempts(conn):
+    # Three domains cross the threshold; the cap must stop resolution after
+    # two HTTP attempts, leaving the third untouched for the next run.
+    for domain in ["a.test", "b.test", "c.test"]:
+        _sight(conn, domain, 2)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=FEED_PAGE)
+
+    scratch = {}
+    config = _search_config(max_resolutions_per_run=2)
+    ctx = _ctx(conn, config, handler, scratch=scratch)
+    obs = await ADAPTERS["search_results"](ctx)
+    assert len(calls) == 2
+    assert len(obs) == 2
+    assert set(scratch["resolved"]) == {"a.test", "b.test"}
+
+
 async def test_dry_run_does_not_write_scratch(conn):
     _sight(conn, "outlet.test", 2)
     scratch = {}
@@ -399,3 +456,96 @@ def test_backfill_respects_the_limit(conn, monkeypatch):
     assert backfill.run(conn, make_config(paywalled_domains=[]), limit=2,
                         sleep=lambda s: None) == 2
     assert len(calls) == 2
+
+
+def test_backfill_negative_limit_processes_nothing(conn, monkeypatch):
+    # SQLite's LIMIT -1 means "no limit"; a negative value must instead be
+    # clamped to zero rather than replaying the whole stories table.
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    store.upsert_story(conn, "acme-breach", "acme-breach", [])
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params.get("q"))
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    monkeypatch.setattr(backfill, "_client",
+                        lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    assert backfill.run(conn, make_config(paywalled_domains=[]), limit=-25,
+                        sleep=lambda s: None) == 0
+    assert calls == []
+
+
+def test_backfill_limit_above_cap_is_clamped(conn, monkeypatch, capsys):
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    captured: dict = {}
+    original_recent_stories = store.recent_stories
+
+    def spy(conn_, limit):
+        captured["limit"] = limit
+        return original_recent_stories(conn_, limit)
+
+    monkeypatch.setattr(store, "recent_stories", spy)
+    monkeypatch.setattr(
+        backfill, "_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"web": {"results": []}}))
+        ),
+    )
+    backfill.run(conn, make_config(paywalled_domains=[]), limit=backfill.MAX_BACKFILL + 100,
+                sleep=lambda s: None)
+    assert captured["limit"] == backfill.MAX_BACKFILL
+    assert "clamped" in capsys.readouterr().out
+
+
+def test_backfill_dry_run_makes_no_network_calls_and_writes_nothing(conn, monkeypatch, capsys):
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    store.upsert_story(conn, "acme-breach", "acme-breach", [])
+
+    def fail_if_called():
+        raise AssertionError("dry run must not open an HTTP client")
+
+    monkeypatch.setattr(backfill, "_client", fail_if_called)
+    count = backfill.run(conn, make_config(paywalled_domains=[]), limit=10,
+                         dry_run=True, sleep=lambda s: None)
+    assert count == 1
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
+    assert "acme breach" in capsys.readouterr().out
+
+
+def test_discover_run_dry_run_backfill_makes_no_network_calls(conn, tmp_path, monkeypatch):
+    # discover.run's --backfill path must honor --dry-run: no HTTP client
+    # ever constructed, nothing written.
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    store.upsert_story(conn, "acme-breach", "acme-breach", [])
+
+    def fail_if_called():
+        raise AssertionError("dry run must not open an HTTP client")
+
+    monkeypatch.setattr(backfill, "_client", fail_if_called)
+    code = discover.run([], make_config(root=tmp_path), conn, dry_run=True, backfill=10)
+    assert code == 0
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
+
+
+def test_default_blocked_matches_shipped_config(tmp_path):
+    # DEFAULT_BLOCKED (the code fallback) and config.yaml's blocked_domains
+    # (what actually ships) must never diverge silently.
+    import shutil
+    from pathlib import Path
+
+    from cybersauce.config import load_config
+    from cybersauce.discovery.search_results import DEFAULT_BLOCKED
+
+    repo = Path(__file__).resolve().parents[1]
+    shutil.copy(repo / "config.yaml", tmp_path / "config.yaml")
+    config = load_config(tmp_path)
+    assert config.discovery["search_results"]["blocked_domains"] == DEFAULT_BLOCKED

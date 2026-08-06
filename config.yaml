@@ -31,6 +31,9 @@ discovery:
     enabled: true
     min_stories: 3          # distinct published stories before proposing a domain
     resolve_retry_hours: 24 # backoff after a transient resolution failure
+    max_resolutions_per_run: 10 # cap on sequential feed-resolution HTTP calls
+                                 # per run (each can take up to 10s); domains
+                                 # not reached are picked up next run
     blocked_domains:        # non-publishers: reference data, code hosts, platforms
       - first.org
       - cve.org
@@ -47,6 +50,13 @@ discovery:
       - youtu.be
       - redd.it
       - x.com
+      - twitter.com
+      - reddit.com
+      - github.io
+      - substack.com
+      - linkedin.com
+      - bsky.app
+      - t.me
 
 # Candidate curation (daily `curate` run, after discover)
 curation:

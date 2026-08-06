@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS candidates (
 CREATE TABLE IF NOT EXISTS observations (
     id           INTEGER PRIMARY KEY,
     candidate_id INTEGER REFERENCES candidates(id),
-    provenance   TEXT NOT NULL,                   -- link|inbox|graph|endorsement
+    provenance   TEXT NOT NULL,                   -- link|inbox|graph|endorsement|search
     platform_kind TEXT NOT NULL,
     handle       TEXT NOT NULL,
     url          TEXT NOT NULL,

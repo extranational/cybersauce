@@ -38,6 +38,7 @@ _DEFAULT_DISCOVERY = {
         "enabled": True,
         "min_stories": 3,
         "resolve_retry_hours": 24,
+        "max_resolutions_per_run": 10,
     },
 }
 

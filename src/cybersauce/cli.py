@@ -68,8 +68,9 @@ def main() -> int:
         "--dry-run", action="store_true", help="print observations; persist nothing"
     )
     discover_p.add_argument(
-        "--backfill", type=int, metavar="N", default=None,
-        help="one-shot: replay searches over the N most recent stories, then exit",
+        "--backfill", nargs="?", type=int, const=200, default=None, metavar="N",
+        help="one-shot: replay searches over the N most recent stories (default"
+        " 200 if given with no value, capped), then exit",
     )
 
     inbox_p = sub.add_parser("inbox", help="inbound text drops for discovery")

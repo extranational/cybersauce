@@ -21,9 +21,14 @@ from cybersauce import store
 from cybersauce.discovery import DiscoveryContext, adapter, known_source_domains
 from cybersauce.discovery.feeds import feed_links
 from cybersauce.models import Observation
+from cybersauce.pipeline import sourcing
 
 DEFAULT_MIN_STORIES = 3
 DEFAULT_RETRY_HOURS = 24
+# Resolution is sequential (up to 10s each) inside a worker on a 6-minute
+# cron. Uncapped, a cold start after a priming backfill could resolve dozens
+# of domains — and emit that many Observations — in one run.
+DEFAULT_MAX_RESOLUTIONS = 10
 
 # Domains where "follow this domain's feed" is impossible or meaningless.
 # A blocklist of non-publishers, not an allowlist of approved outlets —
@@ -34,6 +39,8 @@ DEFAULT_BLOCKED = [
     "github.com", "gitlab.com", "huggingface.co",
     "medium.com", "web.archive.org", "archive.ph", "wikipedia.org",
     "youtube.com", "youtu.be", "redd.it", "x.com",
+    "twitter.com", "reddit.com", "github.io", "substack.com",
+    "linkedin.com", "bsky.app", "t.me",
 ]
 
 
@@ -75,12 +82,14 @@ async def run(ctx: DiscoveryContext) -> list[Observation]:
     block = ctx.config.discovery.get("search_results", {})
     min_stories = int(block.get("min_stories", DEFAULT_MIN_STORIES))
     retry_hours = int(block.get("resolve_retry_hours", DEFAULT_RETRY_HOURS))
+    max_resolutions = int(block.get("max_resolutions_per_run", DEFAULT_MAX_RESOLUTIONS))
     blocked = {d.lower() for d in block.get("blocked_domains", DEFAULT_BLOCKED)}
     known = known_source_domains(ctx.sources)
     resolved: dict = ctx.scratch.get("resolved", {})
     now = datetime.now(timezone.utc)
 
     observations: list[Observation] = []
+    resolutions = 0
     for row in store.domain_sighting_counts(ctx.conn, min_stories):
         domain = row["domain"]
         if domain in blocked or domain in known:
@@ -88,8 +97,28 @@ async def run(ctx: DiscoveryContext) -> list[Observation]:
         entry = resolved.get(domain)
         if entry is not None and _should_skip(entry, now):
             continue
+        if resolutions >= max_resolutions:
+            # Cap hit for this run. Left untouched — no scratch entry — so
+            # it's picked up fresh on the next run rather than treated as a
+            # cached miss.
+            continue
+        resolutions += 1
 
         feed, permanent = await resolve_feed(domain, ctx.client)
+        handle = domain
+        if feed is not None:
+            # The house client follows redirects, so the feed can land on a
+            # different host than the one we tallied sightings for. Re-test
+            # that landing host against blocked/known — otherwise a redirect
+            # is a blocklist bypass and a source-dedup bypass — and name the
+            # candidate after the host that will actually be fetched.
+            feed_domain = sourcing.registrable(feed)
+            if feed_domain and feed_domain != domain:
+                if feed_domain in blocked or feed_domain in known:
+                    feed = None
+                    permanent = True
+                else:
+                    handle = feed_domain
         record: dict = {"feed": feed}
         if feed is None and not permanent:
             record["retry_after"] = (now + timedelta(hours=retry_hours)).isoformat()
@@ -101,7 +130,7 @@ async def run(ctx: DiscoveryContext) -> list[Observation]:
         observations.append(
             Observation(
                 kind="rss",
-                handle=domain,
+                handle=handle,
                 url=feed,
                 provenance="search",
                 evidence=(

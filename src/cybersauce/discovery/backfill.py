@@ -24,26 +24,57 @@ SLEEP_SECONDS = 1.0
 # cannot simply call the live code path.
 BACKFILL_FRESHNESS = "pm"
 
+# SQLite treats `LIMIT -1` as "no limit," and argparse happily accepts a
+# negative int, so an unclamped typo (or an unbounded value) could replay the
+# entire stories table — hundreds of paid Brave queries. Clamp regardless of
+# sign or magnitude.
+MAX_BACKFILL = 500
+
 
 def _client() -> httpx.Client:
     return httpx.Client(follow_redirects=True)
 
 
+def _query_for(row) -> str:
+    """Reconstruct the live enrichment query for one story."""
+    query = row["headline"].replace("-", " ")
+    cve_ids = json.loads(row["cve_ids"] or "[]")
+    if cve_ids:
+        query += " " + " ".join(cve_ids)
+    return query
+
+
 def run(
-    conn: sqlite3.Connection, config: Config, limit: int, sleep=time.sleep
+    conn: sqlite3.Connection,
+    config: Config,
+    limit: int,
+    dry_run: bool = False,
+    sleep=time.sleep,
 ) -> int:
     """Replay searches for the `limit` most recent stories. Returns the count
-    processed. Idempotent: sightings insert-or-ignore per (story, url)."""
+    processed. Idempotent: sightings insert-or-ignore per (story, url).
+
+    A dry run issues no network calls (searches cost money) and persists
+    nothing — it prints the query it would issue for each story.
+    """
+    clamped = max(0, min(limit, MAX_BACKFILL))
+    if clamped != limit:
+        print(f"backfill: limit {limit} clamped to {clamped} (cap {MAX_BACKFILL})")
+    limit = clamped
+
     rows = store.recent_stories(conn, limit)
     processed = 0
+
+    if dry_run:
+        for row in rows:
+            print(f"  [dry run] {row['fingerprint']}: would search {_query_for(row)!r}")
+            processed += 1
+        return processed
+
     with _client() as client:
         for row in rows:
-            query = row["headline"].replace("-", " ")
-            cve_ids = json.loads(row["cve_ids"] or "[]")
-            if cve_ids:
-                query += " " + " ".join(cve_ids)
             results = websearch.strip_paywalled(
-                websearch.search(query, client, freshness=BACKFILL_FRESHNESS),
+                websearch.search(_query_for(row), client, freshness=BACKFILL_FRESHNESS),
                 config.paywalled_domains,
             )
             store.record_sightings(

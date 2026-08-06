@@ -9,7 +9,7 @@ candidates promote to pending immediately (threshold 1).
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
