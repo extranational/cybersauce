@@ -230,8 +230,15 @@ def test_known_source_domains_uses_registrable_form():
 
 async def test_below_threshold_emits_nothing(conn):
     _sight(conn, "outlet.test", 1)
-    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE))
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=FEED_PAGE)
+
+    ctx = _ctx(conn, _search_config(), handler)
     assert await ADAPTERS["search_results"](ctx) == []
+    assert calls == []
 
 
 async def test_at_threshold_emits_a_resolved_feed_observation(conn):
@@ -314,4 +321,36 @@ async def test_dry_run_does_not_write_scratch(conn):
                scratch=scratch)
     ctx.dry_run = True
     assert len(await ADAPTERS["search_results"](ctx)) == 1
-    assert scratch.get("resolved", {}) == {}
+    assert scratch == {}
+
+
+def test_search_provenance_reaches_pending(conn, tmp_path, monkeypatch):
+    # End-to-end sibling of test_merge_and_two_sighting_threshold, for the
+    # "search" provenance: the adapter applies min_stories itself, so
+    # discover.py's thresholds dict promotes "search" observations at 1. This
+    # is the only test that would catch that "search": 1 line being dropped —
+    # everything else exercises the adapter in isolation, never through
+    # screen_observations -> merge_vetted_observations -> promote_candidates.
+    _sight(conn, "outlet.test", 2)
+    config = make_config(
+        root=tmp_path,
+        discovery={
+            "link_extraction": {"enabled": False},
+            "inbox": {"enabled": False},
+            "search_results": {
+                "enabled": True, "min_stories": 2, "resolve_retry_hours": 24,
+                "blocked_domains": ["github.com"],
+            },
+        },
+    )
+    monkeypatch.setattr(
+        discover.fetchers, "make_client",
+        lambda: make_client(lambda r: httpx.Response(200, text=FEED_PAGE)),
+    )
+    code = discover.run([], config, conn)
+    assert code == 0
+    cand = conn.execute(
+        "SELECT * FROM candidates WHERE url = 'https://outlet.test/feed'"
+    ).fetchone()
+    assert cand is not None
+    assert cand["status"] == "pending"

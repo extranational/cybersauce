@@ -77,7 +77,7 @@ async def run(ctx: DiscoveryContext) -> list[Observation]:
     retry_hours = int(block.get("resolve_retry_hours", DEFAULT_RETRY_HOURS))
     blocked = {d.lower() for d in block.get("blocked_domains", DEFAULT_BLOCKED)}
     known = known_source_domains(ctx.sources)
-    resolved: dict = ctx.scratch.setdefault("resolved", {})
+    resolved: dict = ctx.scratch.get("resolved", {})
     now = datetime.now(timezone.utc)
 
     observations: list[Observation] = []
@@ -94,7 +94,7 @@ async def run(ctx: DiscoveryContext) -> list[Observation]:
         if feed is None and not permanent:
             record["retry_after"] = (now + timedelta(hours=retry_hours)).isoformat()
         if not ctx.dry_run:
-            resolved[domain] = record
+            ctx.scratch.setdefault("resolved", {})[domain] = record
         if feed is None:
             continue
 
