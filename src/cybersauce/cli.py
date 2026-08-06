@@ -67,6 +67,10 @@ def main() -> int:
     discover_p.add_argument(
         "--dry-run", action="store_true", help="print observations; persist nothing"
     )
+    discover_p.add_argument(
+        "--backfill", type=int, metavar="N", default=None,
+        help="one-shot: replay searches over the N most recent stories, then exit",
+    )
 
     inbox_p = sub.add_parser("inbox", help="inbound text drops for discovery")
     inbox_sub = inbox_p.add_subparsers(dest="inbox_command", required=True)
@@ -113,7 +117,9 @@ def main() -> int:
         if args.command == "report":
             return report_worker.run(sources, config, conn, dry_run=args.dry_run)
         if args.command == "discover":
-            return discover_worker.run(sources, config, conn, dry_run=args.dry_run)
+            return discover_worker.run(
+                sources, config, conn, dry_run=args.dry_run, backfill=args.backfill
+            )
         if args.command == "inbox":
             drop_id = store.add_inbox_drop(conn, args.text)
             print(f"inbox drop #{drop_id} recorded; the next discover run will process it")

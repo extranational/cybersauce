@@ -18,15 +18,21 @@ class SearchResult:
     snippet: str
 
 
-def search(query: str, client: httpx.Client, count: int = 5) -> list[SearchResult]:
-    """Best-effort: no key or any failure returns [] (enrichment degrades)."""
+def search(
+    query: str, client: httpx.Client, count: int = 5, freshness: str = "pw"
+) -> list[SearchResult]:
+    """Best-effort: no key or any failure returns [] (enrichment degrades).
+
+    `freshness` is Brave's recency filter — 'pw' (past week) for the live path,
+    widened by the backfill, which replays stories older than a week.
+    """
     api_key = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
     if not api_key:
         return []
     try:
         resp = client.get(
             BRAVE_URL,
-            params={"q": query, "count": count, "freshness": "pw"},
+            params={"q": query, "count": count, "freshness": freshness},
             headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
             timeout=10,
         )

@@ -354,3 +354,48 @@ def test_search_provenance_reaches_pending(conn, tmp_path, monkeypatch):
     ).fetchone()
     assert cand is not None
     assert cand["status"] == "pending"
+
+
+def test_backfill_records_sightings_and_is_idempotent(conn, monkeypatch):
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    store.upsert_story(conn, "acme-breach", "acme-breach", [])
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params.get("q"))
+        return httpx.Response(200, json={"web": {"results": [
+            {"url": "https://outlet.test/story", "title": "T", "description": "D"}]}})
+
+    config = make_config(paywalled_domains=[])
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(backfill, "_client",
+                        lambda: httpx.Client(transport=transport))
+
+    assert backfill.run(conn, config, limit=10, sleep=lambda s: None) == 1
+    assert calls == ["acme breach"]
+    rows = conn.execute("SELECT domain, origin FROM discovery_sightings").fetchall()
+    assert [(r["domain"], r["origin"]) for r in rows] == [("outlet.test", "result")]
+
+    backfill.run(conn, config, limit=10, sleep=lambda s: None)
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 1
+
+
+def test_backfill_respects_the_limit(conn, monkeypatch):
+    from cybersauce.discovery import backfill
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    for i in range(5):
+        store.upsert_story(conn, f"story-{i}", f"story-{i}", [])
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params.get("q"))
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    monkeypatch.setattr(backfill, "_client",
+                        lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    assert backfill.run(conn, make_config(paywalled_domains=[]), limit=2,
+                        sleep=lambda s: None) == 2
+    assert len(calls) == 2

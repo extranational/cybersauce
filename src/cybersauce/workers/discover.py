@@ -56,7 +56,14 @@ def run(
     config: Config,
     conn: sqlite3.Connection,
     dry_run: bool = False,
+    backfill: int | None = None,
 ) -> int:
+    if backfill is not None:
+        from cybersauce.discovery import backfill as backfill_mod
+
+        count = backfill_mod.run(conn, config, backfill)
+        print(f"backfilled {count} story/stories")
+        return EXIT_OK
     if not runlock.acquire(conn, "discover"):
         print("another discover run in progress; exiting")
         return EXIT_OK

@@ -566,6 +566,15 @@ def prune_sightings(conn: sqlite3.Connection, retention_days: int) -> int:
         ).rowcount
 
 
+def recent_stories(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    """Most recently first-reported stories, newest first."""
+    return conn.execute(
+        "SELECT fingerprint, headline, cve_ids FROM stories"
+        " ORDER BY first_reported DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+
+
 # --- kv --------------------------------------------------------------------
 
 def kv_get(conn: sqlite3.Connection, key: str) -> str | None:
