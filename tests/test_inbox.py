@@ -127,3 +127,19 @@ def test_inbox_candidate_promotes_immediately(conn, tmp_path, monkeypatch):
     assert code == 0
     row = conn.execute("SELECT * FROM candidates").fetchone()
     assert row["status"] == "pending" and row["handle"] == "r/blueteamsec"
+
+
+def test_feed_links_absolutizes_and_dedupes():
+    from bs4 import BeautifulSoup
+    from cybersauce.discovery.feeds import feed_links
+
+    html = """
+      <link rel="alternate" type="application/rss+xml" href="/feed">
+      <link rel="alternate" type="application/rss+xml" href="/feed">
+      <link rel="alternate" type="application/atom+xml" href="https://o.test/atom">
+      <link rel="alternate" type="text/html" href="/not-a-feed">
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    assert feed_links(soup, "https://o.test/blog/post") == [
+        "https://o.test/feed", "https://o.test/atom",
+    ]
