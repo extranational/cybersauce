@@ -1,5 +1,6 @@
 """MDX generation output validation: frontmatter schema, anti-fabrication,
 body rules. Pure — no LLM, no git."""
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -256,6 +257,59 @@ def test_repair_fits_overlong_title_at_word_boundary():
 
 def test_repair_leaves_short_title_and_top_stories_untouched():
     assert mdx.repair(GOOD_MDX) == GOOD_MDX
+
+
+# --- repair: generic/timestamped titles fall back to top_stories[0] --------
+# The model complies with "use the top story's headline" most of the time but
+# occasionally reverts to the Slack header's own generic label instead. That
+# headline is already sitting in top_stories[0], which the prompt defines as
+# the same top story, so the fix is mechanical rather than a re-roll.
+
+def swap_frontmatter_title(new: str) -> str:
+    """Like swap(), but anchored so it doesn't also touch top_stories[0]'s
+    title line, which contains the same 'title: "..."' substring."""
+    old = '\ntitle: "Critical RCE in WidgetServer"\n'
+    assert old in GOOD_MDX
+    return GOOD_MDX.replace(old, f'\n{new}\n')
+
+
+def test_repair_replaces_generic_title_with_top_story_headline():
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
+    assert "generic/timestamped" in errors_of(broken)
+    repaired = mdx.repair(broken)
+    assert 'title: "Critical RCE in WidgetServer"' in repaired
+    assert '  - title: "Critical RCE in WidgetServer"' in repaired  # top_stories untouched
+    assert check(repaired)
+
+
+def test_repair_replaces_leading_digit_title_with_top_story_headline():
+    broken = swap_frontmatter_title('title: "2026-07-14 digest"')
+    repaired = mdx.repair(broken)
+    assert 'title: "Critical RCE in WidgetServer"' in repaired
+    assert check(repaired)
+
+
+def test_repair_fits_top_story_headline_used_as_replacement_title():
+    long_headline = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
+                      " CVE-2026-15410 Exploited in the Wild")
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — now"')
+    broken = broken.replace(
+        '  - title: "Critical RCE in WidgetServer"',
+        f'  - title: "{long_headline}"',
+    )
+    repaired = mdx.repair(broken)
+    title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
+    assert len(title) <= mdx.TITLE_MAX
+    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
+    assert check(repaired)
+
+
+def test_repair_leaves_generic_title_when_no_top_stories_to_borrow_from():
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
+    broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
+    assert "top_stories" not in broken
+    repaired = mdx.repair(broken)
+    assert "generic/timestamped" in errors_of(repaired)
 
 
 # --- repair: deterministic escaping of MDX control chars in the body -------

@@ -37,6 +37,7 @@ _ALLOWED_KEYS = {"title", "excerpt", "date", "top_category", "description", "top
 _REQUIRED_KEYS = ("title", "excerpt", "date", "top_category")
 
 _TITLE_LINE_RE = re.compile(r'^(title:\s*")(.*)(")\s*$', re.M)
+_TOP_STORY_TITLE_RE = re.compile(r'^top_stories:\n\s*-\s*title:\s*"(.*)"\s*$', re.M)
 
 _UNESCAPED_BRACE_RE = re.compile(r"(?<!\\)[{}]")
 # Any unescaped '<' breaks the MDX parser, not just '<'+tag: version
@@ -58,6 +59,10 @@ def _is_http_url(url) -> bool:
     except ValueError:
         return False
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _is_generic_title(title: str) -> bool:
+    return "CyberSauce Intel" in title or title[0].isdigit()
 
 
 class MdxValidationError(Exception):
@@ -119,6 +124,15 @@ def _escape_body(body: str) -> str:
     return _UNESCAPED_BRACE_RE.sub(lambda m: "\\" + m.group(0), body)
 
 
+def _fit_title(title: str) -> str:
+    if len(title) <= TITLE_MAX:
+        return title
+    cut = title[:TITLE_MAX].rsplit(" ", 1)[0].rstrip(" ,;:—–-")
+    while cut.rsplit(" ", 1)[-1].lower() in {"and", "or", "in", "of", "the", "a", "to"}:
+        cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:—–-")
+    return cut
+
+
 def repair(text: str) -> str:
     r"""Deterministic fixes for LLM slips that validate() would otherwise
     reject.
@@ -126,7 +140,12 @@ def repair(text: str) -> str:
     1. An over-long frontmatter title (the prompt's 70-char instruction is
        routinely ignored for long enriched headlines) is cut at a word
        boundary with trailing punctuation and dangling connectors dropped.
-    2. Unescaped '<', '{' and '}' in the body are escaped. CVE descriptions
+    2. A generic/timestamped frontmatter title (the model reverts to the
+       Slack header's own label instead of the top story's headline) is
+       replaced with top_stories[0]'s title — the prompt defines that as the
+       same top story, so this is a mechanical substitution, not a guess —
+       then fit to TITLE_MAX the same way an overlong title is.
+    3. Unescaped '<', '{' and '}' in the body are escaped. CVE descriptions
        carry version comparisons ('marimo < 0.23.15') that reach the model as
        '&lt;' and must come back as '\<'. Escaping is a mechanical
        transformation, so it belongs in code — asking the model for it cost
@@ -134,12 +153,11 @@ def repair(text: str) -> str:
     """
     def fit(match: re.Match) -> str:
         title = match.group(2)
-        if len(title) <= TITLE_MAX:
-            return match.group(0)
-        cut = title[:TITLE_MAX].rsplit(" ", 1)[0].rstrip(" ,;:—–-")
-        while cut.rsplit(" ", 1)[-1].lower() in {"and", "or", "in", "of", "the", "a", "to"}:
-            cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:—–-")
-        return f"{match.group(1)}{cut}{match.group(3)}"
+        if _is_generic_title(title):
+            top_story = _TOP_STORY_TITLE_RE.search(text)
+            if top_story:
+                title = top_story.group(1)
+        return f"{match.group(1)}{_fit_title(title)}{match.group(3)}"
 
     text = _TITLE_LINE_RE.sub(fit, text, count=1)
     split = _split_front_body(text)
@@ -194,7 +212,7 @@ def validate(text: str, expected_date: str, source_report: str) -> str:
             violations.append("title must be a non-empty string")
         elif len(title) > TITLE_MAX:
             violations.append(f"title exceeds {TITLE_MAX} chars")
-        elif "CyberSauce Intel" in title or title[0].isdigit():
+        elif _is_generic_title(title):
             violations.append("title must be the top story's headline, not a generic/timestamped label")
 
     excerpt = front.get("excerpt")
