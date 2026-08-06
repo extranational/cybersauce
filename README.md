@@ -60,6 +60,9 @@ uv run cybersauce fetch                   # ingest only: per-source health table
 uv run cybersauce fetch --source "SANS ISC"
 uv run cybersauce report [--dry-run]      # manual digest / retry of unreported items
 uv run cybersauce discover [--dry-run]    # daily: discovery adapters + inbox drain
+uv run cybersauce discover --backfill [N] # one-shot: replay searches over the N most
+                                          # recent stories to prime sightings (default
+                                          # 200, max 500; spends Brave API calls)
 uv run cybersauce curate [--dry-run]      # daily: LLM verdicts on pending candidates
 uv run cybersauce inbox add <text>        # drop a URL / domain / r/sub / @handle
 uv run cybersauce candidates list         # the human confirm gate
@@ -127,7 +130,9 @@ uv run cybersauce inbox add https://some.blog
 
 ## Discovery & curation
 
-**Discover** (daily) runs adapters that emit observations: `link_extraction` mines vetted articles for X handles, subreddits, and advertised RSS feeds (bylines and vanity self-links suppressed); `inbox` drains your drops, resolving URLs via feed autodiscovery and `rel="me"` profile links. A link-sighted candidate goes `pending` after **2 distinct citing articles**; inbox drops are user-vouched and go pending immediately.
+**Discover** (daily) runs adapters that emit observations: `link_extraction` mines vetted articles for X handles, subreddits, and advertised RSS feeds (bylines and vanity self-links suppressed); `inbox` drains your drops, resolving URLs via feed autodiscovery and `rel="me"` profile links; `search_results` tallies the web-search hits and attributed citations that story enrichment already produces, proposing any domain that has independently covered several of our published stories. A link-sighted candidate goes `pending` after **1 citing article** (curate is the real filter); inbox drops are user-vouched and go pending immediately.
+
+`search_results` counts distinct published stories rather than citing articles, so its threshold (`min_stories`, default 3) means "this domain covered three separate stories we published". Crossing domains are resolved to a feed via autodiscovery — blocked non-publisher domains and sites already on the roster are skipped, on both the sighted domain and the feed's own host after redirects — then proposed at threshold 1, since the counting already happened. Resolution outcomes are cached in `state/scratch/search_results.json`, including negative results, so a dead domain is not re-fetched every run.
 
 **Curate** (daily, after discover) fetches ~30 days of history per pending candidate, screens it, computes metrics against the corpus (overlap, novelty, scoop rate — did they publish before we first saw the story — and cadence), and asks the LLM for a verdict. Accept → `approved`; reject → terminal; defer → retried in 14 days. Unfetchable sources skip the LLM: permanently dead ones (404, unparseable feed) reject, while transient failures (rate limits, 5xx, timeouts) defer and retry. The Slack summary lists each verdict with its metrics.
 
