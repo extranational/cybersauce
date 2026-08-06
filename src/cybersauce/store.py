@@ -15,6 +15,7 @@ from pathlib import Path
 
 from cybersauce.models import Item
 from cybersauce.pipeline.dedupe import item_key
+from cybersauce.pipeline import sourcing
 
 DB_FILE = "cybersauce.db"
 
@@ -119,6 +120,17 @@ CREATE TABLE IF NOT EXISTS story_links (
     PRIMARY KEY (fingerprint, url)
 );
 CREATE INDEX IF NOT EXISTS idx_story_links_url ON story_links (url);
+
+CREATE TABLE IF NOT EXISTS discovery_sightings (
+    fingerprint  TEXT NOT NULL,
+    url          TEXT NOT NULL,
+    domain       TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    observed_at  TEXT NOT NULL,
+    PRIMARY KEY (fingerprint, url)
+);
+CREATE INDEX IF NOT EXISTS idx_discovery_sightings_domain
+    ON discovery_sightings (domain);
 
 CREATE TABLE IF NOT EXISTS cve_cache (
     cve_id     TEXT PRIMARY KEY,
@@ -498,6 +510,59 @@ def prune_story_links(conn: sqlite3.Connection, retention_days: int) -> int:
     with conn:
         return conn.execute(
             "DELETE FROM story_links WHERE first_published < ?", (cutoff,)
+        ).rowcount
+
+
+# --- discovery sightings ------------------------------------------------------
+
+def record_sightings(
+    conn: sqlite3.Connection, fingerprint: str, sightings: list[tuple[str, str]]
+) -> None:
+    """Record outside-corpus URLs seen while enriching one published story.
+
+    Idempotent per (story, url): a story citing one domain five times counts
+    once. `origin` is 'result' (search) or 'citation' (attributed link).
+    """
+    now = _now_iso()
+    with conn:
+        for url, origin in sightings:
+            if not url:
+                continue
+            normalized = _normalize_url(url)
+            domain = sourcing.registrable(normalized)
+            if not domain:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO discovery_sightings"
+                " (fingerprint, url, domain, origin, observed_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (fingerprint, normalized, domain, origin, now),
+            )
+
+
+def domain_sighting_counts(
+    conn: sqlite3.Connection, min_stories: int
+) -> list[sqlite3.Row]:
+    """Domains seen across at least `min_stories` distinct published stories.
+
+    Counting distinct fingerprints — not rows — is the point: one story that
+    cites a domain repeatedly must not promote it on its own.
+    """
+    return conn.execute(
+        "SELECT domain, COUNT(DISTINCT fingerprint) AS stories,"
+        " MIN(fingerprint) AS sample_fingerprint"
+        " FROM discovery_sightings GROUP BY domain"
+        " HAVING COUNT(DISTINCT fingerprint) >= ?"
+        " ORDER BY stories DESC, domain",
+        (min_stories,),
+    ).fetchall()
+
+
+def prune_sightings(conn: sqlite3.Connection, retention_days: int) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    with conn:
+        return conn.execute(
+            "DELETE FROM discovery_sightings WHERE observed_at < ?", (cutoff,)
         ).rowcount
 
 

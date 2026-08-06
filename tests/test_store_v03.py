@@ -142,3 +142,50 @@ def test_migration_adds_columns_to_existing_db(tmp_path):
     cols = {r["name"] for r in c2.execute("PRAGMA table_info(items)")}
     assert {"impact", "cve_ids", "cluster", "kind", "triage_json"} <= cols
     c2.close()
+
+
+def test_record_sightings_dedupes_per_story_and_url(conn):
+    store.record_sightings(conn, "fp-1", [
+        ("https://outlet.test/a?utm_source=x", "result"),
+        ("https://outlet.test/a", "result"),
+    ])
+    rows = conn.execute("SELECT * FROM discovery_sightings").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["domain"] == "outlet.test"
+
+
+def test_record_sightings_derives_registrable_domain(conn):
+    store.record_sightings(conn, "fp-1", [("https://news.bbc.co.uk/story", "citation")])
+    row = conn.execute("SELECT domain, origin FROM discovery_sightings").fetchone()
+    assert row["domain"] == "bbc.co.uk"
+    assert row["origin"] == "citation"
+
+
+def test_domain_counts_count_distinct_stories_not_rows(conn):
+    """Three URLs from one story is one story, not three."""
+    for path in ("a", "b", "c"):
+        store.record_sightings(conn, "fp-1", [(f"https://outlet.test/{path}", "result")])
+    assert store.domain_sighting_counts(conn, 2) == []
+    store.record_sightings(conn, "fp-2", [("https://outlet.test/d", "result")])
+    rows = store.domain_sighting_counts(conn, 2)
+    assert [(r["domain"], r["stories"]) for r in rows] == [("outlet.test", 2)]
+
+
+def test_domain_counts_returns_a_sample_fingerprint(conn):
+    store.record_sightings(conn, "fp-alpha", [("https://outlet.test/a", "result")])
+    store.record_sightings(conn, "fp-beta", [("https://outlet.test/b", "result")])
+    row = store.domain_sighting_counts(conn, 2)[0]
+    assert row["sample_fingerprint"] in {"fp-alpha", "fp-beta"}
+
+
+def test_record_sightings_skips_urls_without_a_host(conn):
+    store.record_sightings(conn, "fp-1", [("", "result"), ("not-a-url", "result")])
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
+
+
+def test_prune_sightings_respects_retention(conn):
+    store.record_sightings(conn, "fp-1", [("https://outlet.test/a", "result")])
+    conn.execute("UPDATE discovery_sightings SET observed_at = '2020-01-01T00:00:00+00:00'")
+    conn.commit()
+    assert store.prune_sightings(conn, 90) == 1
+    assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
