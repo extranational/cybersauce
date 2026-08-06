@@ -189,3 +189,19 @@ def test_prune_sightings_respects_retention(conn):
     conn.commit()
     assert store.prune_sightings(conn, 90) == 1
     assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
+
+
+def _insert_item(conn, source, link):
+    item = Item(source=source, title="t", link=link, summary="s", raw_html="", published=None)
+    store.insert_raw_items(conn, [item])
+
+
+def test_source_link_domains_derives_registrable_domain_per_source(conn):
+    _insert_item(conn, "The Hacker News", "https://thehackernews.com/2026/08/story.html")
+    _insert_item(conn, "The Hacker News", "https://thehackernews.com/2026/08/other.html")
+    assert store.source_link_domains(conn) == {"The Hacker News": "thehackernews.com"}
+
+
+def test_source_link_domains_skips_sources_with_no_link(conn):
+    _insert_item(conn, "Empty Feed", "")
+    assert store.source_link_domains(conn) == {}

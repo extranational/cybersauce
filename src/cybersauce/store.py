@@ -558,6 +558,25 @@ def domain_sighting_counts(
     ).fetchall()
 
 
+def source_link_domains(conn: sqlite3.Connection) -> dict[str, str]:
+    """One representative registrable domain per source, from what it has
+    actually published rather than its configured feed url.
+
+    Sources fronted by a feed CDN (Feedburner etc.) have a feed url on a
+    different host than their site; this recovers the real domain from an
+    article the source has actually published.
+    """
+    rows = conn.execute(
+        "SELECT source, MIN(link) AS link FROM items WHERE link != '' GROUP BY source"
+    ).fetchall()
+    domains = {}
+    for row in rows:
+        domain = sourcing.registrable(row["link"])
+        if domain:
+            domains[row["source"]] = domain
+    return domains
+
+
 def prune_sightings(conn: sqlite3.Connection, retention_days: int) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
     with conn:

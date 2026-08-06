@@ -228,6 +228,23 @@ def test_known_source_domains_uses_registrable_form():
     assert known_source_domains(sources) == {"bleepingcomputer.com", "bbc.co.uk"}
 
 
+def test_known_source_domains_supplements_from_published_item_links():
+    # "The Hacker News" is fronted by Feedburner, so its configured url's
+    # registrable domain (feedburner.com) says nothing about its real site.
+    sources = [Source(name="The Hacker News", type="rss",
+                       url="https://feeds.feedburner.com/TheHackersNews")]
+    item_domains = {"The Hacker News": "thehackernews.com"}
+    assert known_source_domains(sources, item_domains) == {
+        "feedburner.com", "thehackernews.com",
+    }
+
+
+def test_known_source_domains_ignores_item_domains_for_unknown_sources():
+    sources = [Source(name="A", type="rss", url="https://outlet.test/rss")]
+    item_domains = {"Unrelated Source": "other.test"}
+    assert known_source_domains(sources, item_domains) == {"outlet.test"}
+
+
 async def test_below_threshold_emits_nothing(conn):
     _sight(conn, "outlet.test", 1)
     calls = []
@@ -268,6 +285,21 @@ async def test_blocked_domain_is_never_fetched(conn):
 async def test_existing_source_domain_is_skipped(conn):
     _sight(conn, "outlet.test", 3)
     sources = [Source(name="A", type="rss", url="https://outlet.test/rss")]
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE),
+               sources=sources)
+    assert await ADAPTERS["search_results"](ctx) == []
+
+
+async def test_feedburner_fronted_source_domain_is_skipped_via_published_items(conn):
+    # The configured url's registrable domain is feedburner.com, not the
+    # site's own domain — only the source's actually-published items reveal
+    # thehackernews.com is already covered.
+    _sight(conn, "thehackernews.com", 3)
+    store.insert_raw_items(conn, [
+        make_item(source="The Hacker News", link="https://thehackernews.com/2026/08/x.html"),
+    ])
+    sources = [Source(name="The Hacker News", type="rss",
+                       url="https://feeds.feedburner.com/TheHackersNews")]
     ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE),
                sources=sources)
     assert await ADAPTERS["search_results"](ctx) == []

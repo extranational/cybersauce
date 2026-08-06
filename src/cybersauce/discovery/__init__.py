@@ -59,13 +59,23 @@ def known_source_urls(sources: list[Source]) -> set[str]:
     return urls
 
 
-def known_source_domains(sources: list[Source]) -> set[str]:
+def known_source_domains(
+    sources: list[Source], item_domains: dict[str, str] | None = None
+) -> set[str]:
     """Registrable domains already represented in the source list.
 
     Uses every source, not just enabled ones: a disabled source is a decision
     already made, and re-proposing it is noise.
+
+    `item_domains` (source name -> registrable domain, from
+    store.source_link_domains) supplements the configured url: a source
+    fronted by a feed CDN (Feedburner etc.) has a url on a different host
+    than its actual site, which the url alone would miss.
     """
-    return {sourcing.registrable(s.url) for s in sources if s.url} - {""}
+    item_domains = item_domains or {}
+    domains = {sourcing.registrable(s.url) for s in sources if s.url} - {""}
+    domains |= {item_domains[s.name] for s in sources if s.name in item_domains}
+    return domains
 
 
 # Import for side effect: each module registers itself in ADAPTERS.
