@@ -24,7 +24,7 @@ items_retention_days: 90
 discovery:
   link_extraction:
     enabled: true
-    min_sightings: 2        # distinct citing articles before a candidate goes pending
+    min_sightings: 1        # one citing article proposes; curate is the filter
   inbox:
     enabled: true           # inbox drops are user-vouched: pending immediately
   search_results:

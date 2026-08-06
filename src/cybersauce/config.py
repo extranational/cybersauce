@@ -32,7 +32,7 @@ KNOWN_ADAPTERS = {"link_extraction", "inbox", "search_results"}
 _SOURCE_FIELDS = {"name", "type", "url", "enabled", "tags"}
 
 _DEFAULT_DISCOVERY = {
-    "link_extraction": {"enabled": True, "min_sightings": 2},
+    "link_extraction": {"enabled": True, "min_sightings": 1},
     "inbox": {"enabled": True},
     "search_results": {
         "enabled": True,

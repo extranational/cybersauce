@@ -114,7 +114,7 @@ def test_discovery_and_curation_defaults(tmp_path):
     cfg = load_config(tmp_path)
     assert cfg.report_freshness_hours == 48
     assert cfg.items_retention_days == 90
-    assert cfg.discovery["link_extraction"]["min_sightings"] == 2
+    assert cfg.discovery["link_extraction"]["min_sightings"] == 1
     assert cfg.discovery["inbox"]["enabled"] is True
     assert cfg.curation["max_per_run"] == 10
 
