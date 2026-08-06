@@ -15,6 +15,7 @@ from typing import Awaitable, Callable
 import httpx
 
 from cybersauce.models import Config, Observation, Source
+from cybersauce.pipeline import sourcing
 
 
 @dataclass
@@ -58,5 +59,14 @@ def known_source_urls(sources: list[Source]) -> set[str]:
     return urls
 
 
+def known_source_domains(sources: list[Source]) -> set[str]:
+    """Registrable domains already represented in the source list.
+
+    Uses every source, not just enabled ones: a disabled source is a decision
+    already made, and re-proposing it is noise.
+    """
+    return {sourcing.registrable(s.url) for s in sources if s.url} - {""}
+
+
 # Import for side effect: each module registers itself in ADAPTERS.
-from cybersauce.discovery import inbox, link_extraction  # noqa: E402,F401
+from cybersauce.discovery import inbox, link_extraction, search_results  # noqa: E402,F401

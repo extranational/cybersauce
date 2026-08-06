@@ -5,6 +5,7 @@ from cybersauce import screen, store
 from cybersauce.discovery import (
     ADAPTERS,
     DiscoveryContext,
+    known_source_domains,
     known_source_urls,
 )
 from cybersauce.discovery.link_extraction import extract_observations
@@ -191,3 +192,126 @@ def test_dry_run_persists_nothing(conn, tmp_path, capsys):
     assert conn.execute("SELECT COUNT(*) c FROM observations").fetchone()["c"] == 0
     assert conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0
     assert not (tmp_path / "state" / "scratch" / "link_extraction.json").exists()
+
+
+def _sight(conn, domain, stories):
+    for i in range(stories):
+        store.record_sightings(conn, f"fp-{domain}-{i}",
+                               [(f"https://{domain}/story{i}", "result")])
+
+
+def _search_config(**block):
+    base = {"enabled": True, "min_stories": 2, "resolve_retry_hours": 24,
+            "blocked_domains": ["github.com"]}
+    base.update(block)
+    return make_config(discovery={
+        "link_extraction": {"enabled": False},
+        "inbox": {"enabled": False},
+        "search_results": base,
+    })
+
+
+def _ctx(conn, config, handler, sources=None, scratch=None):
+    return DiscoveryContext(
+        config=config, sources=sources or [], conn=conn,
+        client=make_client(handler), scratch=scratch if scratch is not None else {})
+
+
+FEED_PAGE = ('<link rel="alternate" type="application/rss+xml" href="/feed">')
+
+
+def test_known_source_domains_uses_registrable_form():
+    sources = [
+        Source(name="A", type="rss", url="https://www.bleepingcomputer.com/feed"),
+        Source(name="B", type="rss", url="https://news.bbc.co.uk/rss", enabled=False),
+    ]
+    assert known_source_domains(sources) == {"bleepingcomputer.com", "bbc.co.uk"}
+
+
+async def test_below_threshold_emits_nothing(conn):
+    _sight(conn, "outlet.test", 1)
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE))
+    assert await ADAPTERS["search_results"](ctx) == []
+
+
+async def test_at_threshold_emits_a_resolved_feed_observation(conn):
+    _sight(conn, "outlet.test", 2)
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE))
+    obs = await ADAPTERS["search_results"](ctx)
+    assert len(obs) == 1
+    assert obs[0].url == "https://outlet.test/feed"
+    assert obs[0].kind == "rss"
+    assert obs[0].provenance == "search"
+    assert "covered 2 of our stories" in obs[0].evidence
+
+
+async def test_blocked_domain_is_never_fetched(conn):
+    _sight(conn, "github.com", 5)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=FEED_PAGE)
+
+    ctx = _ctx(conn, _search_config(), handler)
+    assert await ADAPTERS["search_results"](ctx) == []
+    assert calls == []
+
+
+async def test_existing_source_domain_is_skipped(conn):
+    _sight(conn, "outlet.test", 3)
+    sources = [Source(name="A", type="rss", url="https://outlet.test/rss")]
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE),
+               sources=sources)
+    assert await ADAPTERS["search_results"](ctx) == []
+
+
+async def test_resolution_is_cached_so_a_domain_is_fetched_once(conn):
+    _sight(conn, "outlet.test", 2)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=FEED_PAGE)
+
+    scratch = {}
+    config = _search_config()
+    assert len(await ADAPTERS["search_results"](_ctx(conn, config, handler, scratch=scratch))) == 1
+    assert await ADAPTERS["search_results"](_ctx(conn, config, handler, scratch=scratch)) == []
+    assert len(calls) == 1
+
+
+async def test_permanent_failure_is_not_retried(conn):
+    _sight(conn, "dead.test", 2)
+    scratch = {}
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(404), scratch=scratch)
+    assert await ADAPTERS["search_results"](ctx) == []
+    assert scratch["resolved"]["dead.test"] == {"feed": None}
+
+
+async def test_transient_failure_records_a_retry_deadline(conn):
+    _sight(conn, "busy.test", 2)
+    scratch = {}
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(429), scratch=scratch)
+    assert await ADAPTERS["search_results"](ctx) == []
+    assert scratch["resolved"]["busy.test"]["feed"] is None
+    assert "retry_after" in scratch["resolved"]["busy.test"]
+
+
+async def test_page_without_a_feed_is_permanent(conn):
+    _sight(conn, "nofeed.test", 2)
+    scratch = {}
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text="<p>hi</p>"),
+               scratch=scratch)
+    assert await ADAPTERS["search_results"](ctx) == []
+    assert scratch["resolved"]["nofeed.test"] == {"feed": None}
+
+
+async def test_dry_run_does_not_write_scratch(conn):
+    _sight(conn, "outlet.test", 2)
+    scratch = {}
+    ctx = _ctx(conn, _search_config(), lambda r: httpx.Response(200, text=FEED_PAGE),
+               scratch=scratch)
+    ctx.dry_run = True
+    assert len(await ADAPTERS["search_results"](ctx)) == 1
+    assert scratch.get("resolved", {}) == {}

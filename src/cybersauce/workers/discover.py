@@ -95,7 +95,8 @@ def _run_locked(
     touched = store.merge_vetted_observations(conn, known_source_urls(sources))
     thresholds = {
         "link": int(config.discovery.get("link_extraction", {}).get("min_sightings", 2)),
-        "inbox": 1,  # user-vouched: promote immediately
+        "inbox": 1,   # user-vouched: promote immediately
+        "search": 1,  # the adapter already applied min_stories
     }
     promoted = store.promote_candidates(conn, thresholds)
     for cand in promoted:

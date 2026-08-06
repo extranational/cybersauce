@@ -27,6 +27,26 @@ discovery:
     min_sightings: 2        # distinct citing articles before a candidate goes pending
   inbox:
     enabled: true           # inbox drops are user-vouched: pending immediately
+  search_results:
+    enabled: true
+    min_stories: 3          # distinct published stories before proposing a domain
+    resolve_retry_hours: 24 # backoff after a transient resolution failure
+    blocked_domains:        # non-publishers: reference data, code hosts, platforms
+      - first.org
+      - cve.org
+      - mitre.org
+      - nist.gov
+      - github.com
+      - gitlab.com
+      - huggingface.co
+      - medium.com
+      - web.archive.org
+      - archive.ph
+      - wikipedia.org
+      - youtube.com
+      - youtu.be
+      - redd.it
+      - x.com
 
 # Candidate curation (daily `curate` run, after discover)
 curation:

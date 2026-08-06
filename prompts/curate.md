@@ -9,6 +9,7 @@ JUDGMENT CRITERIA:
 - Pure duplication (high overlap, no scoops) adds cost without signal — reject.
 - Defer when the candidate looks plausible but there is not enough history to judge (few posts, brand-new account).
 - Provenance "inbox" means our operator personally suggested this source — weigh that as vouching, but still reject clear junk.
+- Provenance "search" means this domain independently covered several stories we published — evidence it is active on our beat, but not evidence of quality; judge it on the metrics.
 
 Respond with ONLY a JSON object, no prose, no code fence:
 
