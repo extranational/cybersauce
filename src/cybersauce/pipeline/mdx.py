@@ -65,6 +65,31 @@ def _is_generic_title(title: str) -> bool:
     return "CyberSauce Intel" in title or title[0].isdigit()
 
 
+# render.story_block()'s line1: "[↑ UPDATE | ]{emoji} {impact} | *{headline}*".
+# Impact is a plain int (render.tier_emoji), so parsing it back out is safe.
+_STORY_HEADLINE_RE = re.compile(r"^(?:↑ UPDATE \| )?[🔥🚨⚠️📌] (\d+) \| \*(.+?)\*", re.M)
+
+
+def _unescape_mrkdwn(text: str) -> str:
+    """Undo render.escape_mrkdwn so a headline lifted from the Slack report
+    reads as plain text in MDX frontmatter (not "&amp;" for "&")."""
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def _best_report_headline(source_report: str) -> str | None:
+    """Highest-impact story headline in the deterministically-built Slack
+    report, or None if none is found. Last-resort title fallback for
+    repair(): the assembly LLM is instructed to keep story blocks verbatim
+    (prompts/report.md), so this line survives into the posted report even
+    when the MDX model's own top_stories is missing or unusable."""
+    best_impact, best_headline = -1, None
+    for impact_s, headline in _STORY_HEADLINE_RE.findall(source_report):
+        impact = int(impact_s)
+        if impact > best_impact:
+            best_impact, best_headline = impact, headline
+    return _unescape_mrkdwn(best_headline) if best_headline else None
+
+
 class MdxValidationError(Exception):
     """All rule violations for one generated file, joined into one message."""
 
@@ -133,7 +158,7 @@ def _fit_title(title: str) -> str:
     return cut
 
 
-def repair(text: str) -> str:
+def repair(text: str, source_report: str = "") -> str:
     r"""Deterministic fixes for LLM slips that validate() would otherwise
     reject.
 
@@ -144,7 +169,11 @@ def repair(text: str) -> str:
        Slack header's own label instead of the top story's headline) is
        replaced with top_stories[0]'s title — the prompt defines that as the
        same top story, so this is a mechanical substitution, not a guess —
-       then fit to TITLE_MAX the same way an overlong title is.
+       then fit to TITLE_MAX the same way an overlong title is. When
+       top_stories is itself missing or unusable, fall back to the
+       highest-impact headline in `source_report` (see
+       `_best_report_headline`) — code-computed, so it can't slip the way an
+       LLM-chosen title can.
     3. Unescaped '<', '{' and '}' in the body are escaped. CVE descriptions
        carry version comparisons ('marimo < 0.23.15') that reach the model as
        '&lt;' and must come back as '\<'. Escaping is a mechanical
@@ -157,6 +186,10 @@ def repair(text: str) -> str:
             top_story = _TOP_STORY_TITLE_RE.search(text)
             if top_story:
                 title = top_story.group(1)
+            else:
+                fallback = _best_report_headline(source_report)
+                if fallback:
+                    title = fallback
         return f"{match.group(1)}{_fit_title(title)}{match.group(3)}"
 
     text = _TITLE_LINE_RE.sub(fit, text, count=1)

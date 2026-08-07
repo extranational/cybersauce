@@ -305,11 +305,49 @@ def test_repair_fits_top_story_headline_used_as_replacement_title():
 
 
 def test_repair_leaves_generic_title_when_no_top_stories_to_borrow_from():
+    # No source_report passed either, so the second fallback tier has
+    # nothing to borrow from — this is the genuinely-unfixable case.
     broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
     broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
     assert "top_stories" not in broken
     repaired = mdx.repair(broken)
     assert "generic/timestamped" in errors_of(repaired)
+
+
+def test_repair_recovers_generic_title_from_report_when_top_stories_missing():
+    # top_stories is gone, but the assembly LLM is required to keep story
+    # blocks verbatim (prompts/report.md), so the headline still exists in
+    # the code-computed Slack report — repair() should find it there.
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
+    broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
+    assert "top_stories" not in broken
+    report = "🔥 9 | *Critical RCE in WidgetServer*\n"
+    repaired = mdx.repair(broken, report)
+    assert 'title: "Critical RCE in WidgetServer"' in repaired
+    assert check(repaired)
+
+
+def test_best_report_headline_picks_highest_impact():
+    report = (
+        "⚠️ 5 | *Lower impact story*\n"
+        "🔥 9 | *Higher impact story*\n"
+        "📌 3 | *Lowest impact story*\n"
+    )
+    assert mdx._best_report_headline(report) == "Higher impact story"
+
+
+def test_best_report_headline_matches_update_prefixed_line():
+    report = "↑ UPDATE | 🚨 7 | *Updated headline*\n"
+    assert mdx._best_report_headline(report) == "Updated headline"
+
+
+def test_best_report_headline_unescapes_mrkdwn():
+    report = "🔥 9 | *Foo &amp; Bar &lt;Baz&gt;*\n"
+    assert mdx._best_report_headline(report) == "Foo & Bar <Baz>"
+
+
+def test_best_report_headline_returns_none_when_no_story_lines():
+    assert mdx._best_report_headline("no story lines here") is None
 
 
 # --- repair: deterministic escaping of MDX control chars in the body -------

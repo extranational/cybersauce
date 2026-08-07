@@ -306,7 +306,9 @@ def _run_locked(
             try:
                 date_iso = mdx.date_iso_for(now)
                 content = mdx.validate(
-                    mdx.repair(mdx.strip_fences(mdx.generate(report, config, date_iso))),
+                    mdx.repair(
+                        mdx.strip_fences(mdx.generate(report, config, date_iso)), report
+                    ),
                     date_iso,
                     report,
                 )
@@ -384,7 +386,9 @@ def _publish_mdx(
     try:
         date_iso = mdx.date_iso_for(now)
         raw = mdx.generate(report_text, config, date_iso)
-        content = mdx.validate(mdx.repair(mdx.strip_fences(raw)), date_iso, report_text)
+        content = mdx.validate(
+            mdx.repair(mdx.strip_fences(raw), report_text), date_iso, report_text
+        )
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
         path = publish.publish(content, filename, site_repo, filename.removesuffix(".mdx"))
