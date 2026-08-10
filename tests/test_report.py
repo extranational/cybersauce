@@ -409,6 +409,19 @@ def _publish_story(conn, label, cve_ids=()):
         label=label, impact=9, kind="breach", cve_ids=list(cve_ids), keys=[], rows=[])])
 
 
+def _age_story(conn, fingerprint, hours, report_count=None):
+    """Backdate a published story so the update cooldown has elapsed."""
+    when = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    with conn:
+        if report_count is None:
+            conn.execute("UPDATE stories SET last_updated=? WHERE fingerprint=?",
+                         (when, fingerprint))
+        else:
+            conn.execute(
+                "UPDATE stories SET last_updated=?, report_count=? WHERE fingerprint=?",
+                (when, report_count, fingerprint))
+
+
 def test_reworded_label_suppressed_as_re_coverage(pipeline_env, monkeypatch):
     """Real case: the same story republished 5 days later with words reordered."""
     conn, config, posted = pipeline_env
@@ -422,9 +435,27 @@ def test_reworded_label_suppressed_as_re_coverage(pipeline_env, monkeypatch):
     assert row["disposition"] == "duplicate"
 
 
-def test_material_update_publishes_despite_label_match(pipeline_env, monkeypatch):
+def test_material_update_is_suppressed_inside_the_cooldown(pipeline_env, monkeypatch):
+    """The Metabase case: one story, five digests in three days, every repeat
+    waved through by material_update. An update is worth at most one extra
+    appearance a week later, so a same-day one is still re-coverage."""
     conn, config, posted = pipeline_env
     _publish_story(conn, "hermes-ai-agent-thai-finance-ministry")
+    k = _add_vetted(conn, 1, "Thai ministry breach widens", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="hermes-ai-agent-thai-finance-ministry-attack", kind="breach",
+        duplicate_of="hermes-ai-agent-thai-finance-ministry", material_update=True,
+        update_reason="scope grew")})
+    assert report.run([], config, conn) == 0
+    assert "Thai ministry breach widens" not in "".join(posted)
+    row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
+    assert row["disposition"] == "duplicate"
+
+
+def test_material_update_publishes_once_past_the_cooldown(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "hermes-ai-agent-thai-finance-ministry")
+    _age_story(conn, "hermes-ai-agent-thai-finance-ministry", hours=169)
     k = _add_vetted(conn, 1, "Thai ministry breach widens", "https://x.test/a")
     _stub_triage(monkeypatch, {k: TriageResult(
         impact=9, cluster="hermes-ai-agent-thai-finance-ministry-attack", kind="breach",
@@ -434,6 +465,37 @@ def test_material_update_publishes_despite_label_match(pipeline_env, monkeypatch
     assert "Thai ministry breach widens" in posted[0]
     row = conn.execute("SELECT disposition FROM items WHERE key=?", (k,)).fetchone()
     assert row["disposition"] == "reported"
+
+
+def test_second_material_update_is_refused_by_the_report_cap(pipeline_env, monkeypatch):
+    """report_count 2 means the story has already had its one update."""
+    conn, config, posted = pipeline_env
+    _publish_story(conn, "hermes-ai-agent-thai-finance-ministry")
+    _age_story(conn, "hermes-ai-agent-thai-finance-ministry", hours=400, report_count=2)
+    k = _add_vetted(conn, 1, "Thai ministry breach widens again", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=9, cluster="hermes-ai-agent-thai-finance-ministry-attack", kind="breach",
+        duplicate_of="hermes-ai-agent-thai-finance-ministry", material_update=True,
+        update_reason="scope grew again")})
+    assert report.run([], config, conn) == 0
+    assert "Thai ministry breach widens again" not in "".join(posted)
+
+
+def test_re_coverage_does_not_mint_an_alias_story(pipeline_env, monkeypatch):
+    """A drifted label publishing as an update must land on the original row,
+    not create a second one that splits the story's history."""
+    conn, config, _ = pipeline_env
+    _publish_story(conn, "suisun-city-911-malware")
+    _age_story(conn, "suisun-city-911-malware", hours=169)
+    k = _add_vetted(conn, 1, "Suisun City says 911 restored", "https://x.test/a")
+    _stub_triage(monkeypatch, {k: TriageResult(
+        impact=8, cluster="suisun-city-cyberattack", kind="breach",
+        duplicate_of="suisun-city-911-malware", material_update=True,
+        update_reason="service restored")})
+    assert report.run([], config, conn) == 0
+    rows = store.story_index(conn)
+    assert [r["fingerprint"] for r in rows] == ["suisun-city-911-malware"]
+    assert rows[0]["report_count"] == 2
 
 
 def test_unrelated_story_not_suppressed(pipeline_env, monkeypatch):
@@ -883,3 +945,25 @@ def test_run_summary_cve_published_count_on_main_path(pipeline_env, monkeypatch)
     assert report.run([], config, conn) == 0
     summary = store.latest_run(conn, "report")
     assert summary["cve_published"] == 1
+
+
+def test_sanitized_title_is_used_by_the_run_that_computes_it(pipeline_env, monkeypatch):
+    """The clean title was written to the database but never applied to the
+    in-memory rows, so triage, clustering and the digest all still saw the
+    placeholder for the rest of the run."""
+    conn, config, posted = pipeline_env
+    k = _add_vetted(conn, 1, "No Title", "https://mastodon.social/@x/1")
+    with conn:
+        conn.execute("UPDATE items SET summary=? WHERE key=?",
+                     ("Samsung bans smart TV apps that hijack owner connections. More.", k))
+    seen: dict[str, str] = {}
+
+    def capture(rows, index, config_):
+        seen.update({r["key"]: r["title"] for r in rows})
+        return {r["key"]: TriageResult(impact=9, cluster="samsung-tv-apps",
+                                       kind="breach") for r in rows}
+
+    monkeypatch.setattr(triage_mod, "run_triage", capture)
+    assert report.run([], config, conn) == 0
+    assert seen[k] == "Samsung bans smart TV apps that hijack owner connections."
+    assert "No Title" not in "".join(posted)

@@ -99,9 +99,20 @@ triage:
   batch_size: 50
   noise_warn_rate: 0.3            # per-source noise-rate warning threshold
   noise_warn_min_items: 10        # over trailing 7 days
-  duplicate_similarity: 0.8       # label word-set overlap vs already-published
-                                  # stories; at/above this the cluster is
-                                  # suppressed as re-coverage
+  # Re-coverage detection vs already-published stories. Label/headline overlap
+  # decides only when CVE ids can't: when both sides name CVEs, the ids settle
+  # it (a shared id merges however unalike the labels; disjoint ids separate
+  # however alike). Measured over a week of live stories these catch 10 of 11
+  # real repeats, against 2 of 11 for the single 0.8 label bar they replace.
+  duplicate_similarity: 0.5       # neither side carries CVE ids
+  duplicate_similarity_mixed: 0.6 # exactly one side does
+  duplicate_cve_overlap: 0.5      # both do: Jaccard over the id sets, so a
+                                  # multi-CVE roundup grazing a single-CVE
+                                  # story on one id stays separate
+  # A story the model calls a "material update" republishes at most once more,
+  # a week later. Its bar for material is a restatement away from re-coverage.
+  update_cooldown_hours: 168
+  update_max_reports: 2           # total appearances, original included
   story_index_max: 60             # published stories shown to the triage LLM
                                   # per batch (candidates only, not the lot)
 
@@ -134,7 +145,7 @@ enrichment:
                             # otherwise stall past the report run lock's TTL
 
 # Published-story memory window for duplicate suppression
-stories_retention_days: 7
+stories_retention_days: 10
 
 # Domains never linked or fetched during enrichment (hard paywalls)
 paywalled_domains:
