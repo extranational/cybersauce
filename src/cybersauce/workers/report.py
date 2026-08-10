@@ -76,9 +76,17 @@ def _run_locked(
         return EXIT_OK
 
     # -- title hygiene (persisted so it never re-runs) ----------------------
+    # sqlite3.Row is immutable, so the cleaned title has to land on a mutable
+    # copy: writing it only to the database left triage, clustering and the
+    # digest using the placeholder for the rest of this run, and by the next
+    # run the item was already reported.
+    rows = [dict(row) for row in rows]
     for row in rows:
         clean = triage.sanitize_title(row["title"], row["summary"] or "", row["link"])
-        if clean != row["title"] and not dry_run:
+        if clean == row["title"]:
+            continue
+        row["title"] = clean
+        if not dry_run:
             with conn:
                 conn.execute("UPDATE items SET title=? WHERE key=?", (clean, row["key"]))
 
@@ -114,14 +122,36 @@ def _run_locked(
     # Deterministic re-coverage check. The LLM's duplicate_of call is the only
     # other cross-run defense and it fires on well under 1% of items, so the
     # same story republishes hours later under a slightly reworded label.
-    # Matching on the label's word set catches that drift; a cluster the model
-    # flagged as a material update still publishes (policy.partition).
-    threshold = float(config.triage.get("duplicate_similarity", 0.8))
+    # Matching on the label and the published headline catches that drift.
+    thresholds = stories.Thresholds(
+        narrative=float(config.triage.get("duplicate_similarity", 0.5)),
+        mixed=float(config.triage.get("duplicate_similarity_mixed", 0.6)),
+        cve_overlap=float(config.triage.get("duplicate_cve_overlap", 0.5)),
+    )
+    by_fingerprint = {r["fingerprint"]: r for r in story_rows}
+    # label -> fingerprint of the story this cluster re-covers, so a repeat is
+    # recorded against the original row rather than minting an alias.
+    matched: dict[str, str] = {}
     for cluster in clusters:
-        if cluster.is_duplicate:
-            continue
-        if stories.match_published(cluster.label, cluster.cve_ids, story_rows, threshold):
+        fp = stories.match_published(
+            cluster.label, cluster.cve_ids, story_rows, thresholds,
+            headline=stories.cluster_headline(cluster),
+        )
+        # The model's own call is an exact fingerprint, so prefer it when the
+        # deterministic pass found nothing.
+        fp = fp or (cluster.duplicate_of if cluster.duplicate_of in by_fingerprint else None)
+        if fp:
             cluster.is_duplicate = True
+            matched[cluster.label] = fp
+        # An update is a bounded exception to suppression, not a way around it.
+        if cluster.is_update and not stories.update_allowed(
+            by_fingerprint.get(fp) if fp else None, now,
+            cooldown_hours=float(config.triage.get(
+                "update_cooldown_hours", stories.UPDATE_COOLDOWN_HOURS)),
+            max_reports=int(config.triage.get(
+                "update_max_reports", stories.UPDATE_MAX_REPORTS)),
+        ):
+            cluster.is_update = False
 
     verdict = policy.partition(clusters, config)
 
@@ -236,8 +266,7 @@ def _run_locked(
         with httpx.Client(follow_redirects=True,
                           headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
             for cluster in verdict.duplicates:
-                fp = stories.match_published(
-                    cluster.label, cluster.cve_ids, story_rows, threshold)
+                fp = matched.get(cluster.label)
                 if fp is None or store.story_has_source(conn, fp):
                     continue
                 found = enrich.enrich_cluster(cluster, config, client, published_urls)
@@ -339,7 +368,8 @@ def _run_locked(
         print(f"posted {posted} message(s) to {config.slack_channel}")
         mdx_file, mdx_error = _publish_mdx(report, config, now)
         stories.record_published(
-            conn, renderable + published_midtier_cve_clusters, enrichments)
+            conn, renderable + published_midtier_cve_clusters, enrichments,
+            matched=matched)
         for fp, _headline, url in backfills:
             store.record_story_links(conn, fp, [(url, "original")])
         store.prune_stories(conn, config.stories_retention_days)

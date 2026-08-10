@@ -24,6 +24,36 @@ def test_sanitize_title_normal_passthrough():
     assert triage.sanitize_title("Normal headline", "s", "https://x.test/a") == "Normal headline"
 
 
+def test_sanitize_title_treats_no_title_as_absent():
+    """Mastodon has no per-post title, so the RSS fetcher's default lands on
+    every toot. It is a placeholder, not a headline."""
+    t = triage.sanitize_title(
+        "No Title",
+        "Samsung has banned smart TV apps that enlist owners' connections. More.",
+        "https://mastodon.social/@x/117033323332487017",
+    )
+    assert t == "Samsung has banned smart TV apps that enlist owners' connections."
+
+
+@pytest.mark.parametrize("placeholder", ["No Title", "no title", "Untitled", "untitled item"])
+def test_sanitize_title_placeholders_never_survive(placeholder):
+    t = triage.sanitize_title(placeholder, "", "https://example.com/posts/big-breach")
+    assert t == "big-breach"
+
+
+def test_sanitize_title_clips_a_long_summary_on_a_word_boundary():
+    """Link-dump toots have no sentence break at all; without a cap the whole
+    300-char summary becomes the title."""
+    summary = ("-Fake IRS letters target crypto users -INC adopts SonicWall zero-day "
+               "-DarkSword spreads to eight groups -Far-right image board builds an "
+               "AI doxing tool -New NullReceiver loader spotted in the wild")
+    t = triage.sanitize_title("No Title", summary, "https://mastodon.social/@x/1")
+    assert len(t) <= triage.TITLE_MAX_CHARS
+    assert t.endswith("…")
+    assert " " not in t[-2:]  # clipped at a word boundary, no dangling fragment
+    assert summary.startswith(t[:-1].rstrip())
+
+
 class FakeRow(dict):
     def __getitem__(self, k):
         return dict.__getitem__(self, k)

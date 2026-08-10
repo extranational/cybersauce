@@ -17,7 +17,12 @@ KINDS = {"exploit-activity", "cve", "breach", "research", "advisory", "noise"}
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}")
 
 SUMMARY_TRIM = 300
+TITLE_MAX_CHARS = 120
 _URL_TITLE_RE = re.compile(r"^https?://\S+$")
+# Fetcher defaults, not headlines. Mastodon carries no per-post title, so the
+# RSS default lands on every toot from every account; the WordPress and Tenable
+# fetchers use the same stand-in when a record omits its title.
+PLACEHOLDER_TITLES = {"no title", "untitled", "untitled item", "(no title)"}
 
 
 @dataclass
@@ -32,14 +37,25 @@ class TriageResult:
     update_reason: str = ""
 
 
+def _clip(text: str) -> str:
+    """One line, at most TITLE_MAX_CHARS, never cut mid-word. A link-dump toot
+    has no sentence break at all, so without a cap its whole summary becomes
+    the title."""
+    text = " ".join(text.split())
+    if len(text) <= TITLE_MAX_CHARS:
+        return text if text.endswith(".") else text + "."
+    return text[:TITLE_MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:-–—") + "…"
+
+
 def sanitize_title(title: str, summary: str, link: str) -> str:
-    """Raw-URL or empty titles get a readable stand-in (spec §1)."""
+    """Raw-URL, placeholder, or empty titles get a readable stand-in (spec §1)."""
     title = title.strip()
-    if title and not _URL_TITLE_RE.match(title):
+    if (title and not _URL_TITLE_RE.match(title)
+            and title.lower() not in PLACEHOLDER_TITLES):
         return title
     first_sentence = summary.strip().split(". ")[0].strip()
     if first_sentence:
-        return first_sentence if first_sentence.endswith(".") else first_sentence + "."
+        return _clip(first_sentence)
     slug = link.rstrip("/").rsplit("/", 1)[-1]
     return slug or title or "untitled item"
 
@@ -90,6 +106,7 @@ class Cluster:
     is_update: bool = False
     update_reason: str = ""
     is_duplicate: bool = False
+    duplicate_of: str | None = None  # fingerprint the model matched, when it did
 
 
 def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster]:
@@ -113,6 +130,7 @@ def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster
             c.is_update, c.update_reason = True, r.update_reason
         if r.duplicate_of is not None:
             c.is_duplicate = True
+            c.duplicate_of = c.duplicate_of or r.duplicate_of
     return sorted(by_label.values(), key=lambda c: -c.impact)
 
 
