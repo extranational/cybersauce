@@ -35,7 +35,7 @@ The defenses are unfalsified rather than validated. Every existing test in
 `test_heuristics.py` and `test_segregation.py` was written by the same author as
 the patterns under test, so the corpus and the regexes share their blind spots.
 
-## A second, structural problem
+## A second problem: partial coverage on the riskiest path
 
 `enrich.py:204` builds its envelope with `untrusted={"material", "attributions"}`,
 which is correct segregation. But `material` is assembled at `enrich.py:190-195`:
@@ -46,21 +46,39 @@ material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
 ```
 
 That is full readable text from up to `max_fetches_per_story` (default 5) pages
-discovered by web search. The only three callers of the screen package are
-`workers/fetch.py:41`, `workers/discover.py:103`, and `workers/curate.py:169`.
-None of them covers this path.
+discovered by web search, plus search-result snippets.
 
-The inversion is stark: a curated RSS feed gets two screening engines, while an
-arbitrary page reached from a search result gets none. Fetched pages are the
-most attacker-reachable input in the system, and they are the only untrusted
-input with no screening and no quarantine option.
+Fetched pages are not unscreened. `fetch_readable` (`enrich.py:86-107`) already
+runs the heuristic screener and discards a page on any hard signal, failing
+closed on screener crash. That is sound, and the fail-closed choice is correct
+for transient pages — it must be preserved. But the coverage is partial in four
+specific ways, and the path is the most attacker-reachable input in the system:
 
-Two follow-on exposures ride the same path. `attributions` is derived from the
-links and surrounding sentences of those same fetched pages (`enrich.py:170-176`),
-so it inherits their trust level. And `candidates` accumulates URLs extracted
-from page text at `enrich.py:178-182`; since `valid_url` (`enrich.py:218`) admits
-any member of that list, a malicious page can place its own URL into the
-published digest as a cited source.
+**Hard signals only.** `enrich.py:103` tests `severity == "hard"` and discards
+everything else. The soft multi-class policy in `_decide`
+(`screen/__init__.py:86-93`) never applies here. A page carrying
+`injection_phrase` (2.0) plus `role_hijack` (1.5) scores 3.5 — enough to
+quarantine a feed item twice over — and passes enrichment untouched.
+
+**One engine.** `enrich.py:102` constructs `HeuristicScreener` directly rather
+than going through `_build_engines` (`screen/__init__.py:40`), so SafePrompt
+never sees fetched pages. The engine responsible for both production verdicts
+is absent from the riskiest path.
+
+**Search snippets are wholly unscreened.** `fetch_readable` covers `pages`
+only. The `results` snippets concatenated at `enrich.py:194` reach the prompt
+without passing any screener at all.
+
+**Discards are invisible.** A dropped page returns `None` and leaves no trace —
+no `screen_verdicts` row, not even a counter, unlike the `FETCH_FAILURES`
+telemetry beside it (`enrich.py:29`). Operators cannot see it and tuning cannot
+learn from it.
+
+One follow-on exposure rides the same path. `candidates` accumulates URLs
+extracted from page text at `enrich.py:178-182`; since `valid_url`
+(`enrich.py:218`) admits any member of that list, a page can place its own URL
+into the published digest as a cited source. Attributions are already covered:
+they derive from `Page.links`, so discarding a page drops them with it.
 
 ## Approach
 
@@ -176,7 +194,7 @@ Plus a curated inventory of `(template, untrusted_keys)` for every
 templates' actual placeholders. Adding a placeholder without classifying its
 trust domain breaks the test.
 
-## Fixing the enrich gap
+## Closing the enrich gaps
 
 The material assembled at `enrich.py:190-195` never becomes a database row, so
 the existing DB-oriented `_screen_rows` orchestration does not apply. The screen
@@ -187,29 +205,56 @@ def screen_text(fields: dict[str, str], config: Config, *, kind: str)
     -> tuple[str, list[Signal]]
 ```
 
-It reuses `_build_engines` and `_decide` unchanged, touching no tables. The
-existing module docstring claim that the screen is "the sole path from raw to
-vetted state" is amended: it remains the sole path for stored rows, and
-`screen_text` covers in-memory material.
+It reuses `_build_engines` and `_decide` unchanged, touching no tables, and
+returns the same `VETTED`/`QUARANTINED` verdict strings. The module docstring's
+claim that the screen is "the sole path from raw to vetted state" is amended: it
+remains the sole path for *stored* rows, and `screen_text` covers in-memory
+material.
 
-Enrichment then screens at page granularity, so one hostile page costs one page
-rather than the whole story:
+`fetch_readable` then calls `screen_text` in place of its direct
+`HeuristicScreener` construction (`enrich.py:101-106`), keeping the existing
+`kind="enrichment_page"` string. This gains the full soft-signal policy and
+SafePrompt in one change, since both come from `_build_engines` and `_decide`.
 
-- Each fetched page is screened as `{"url": …, "text": …}` with
-  `kind="enrich_page"`. A quarantine verdict drops that page from
-  `material_parts`.
-- **Dropping a page also drops the attributions and candidate URLs derived from
-  it** (`enrich.py:170-182`). Otherwise the hostile page's links survive the
-  removal of its text, which is the more dangerous half.
-- Each search result is screened as a unit, keyed by its URL.
+Three behaviors are preserved exactly as they are:
+
+- **Fail closed on screener crash.** `enrich.py:105-106` returns `None` when the
+  screener raises, deliberately unlike the fail-open policy for stored rows
+  (`screen/__init__.py:12-13`). A transient page is discardable; a digest is
+  not. `screen_text` must therefore propagate exceptions rather than swallowing
+  them, leaving the fail-closed decision with its caller.
+- **Whole-page granularity.** A quarantined page is dropped entirely, links
+  included, which already takes its attributions and candidate URLs with it.
+- **Page text cap.** The `text[:PAGE_CHARS]` truncation at `enrich.py:100`
+  happens before screening, so no unscanned bytes survive.
+
+Two additions:
+
+- Search results are screened per result as
+  `{"title": r.title, "summary": r.snippet, "url": r.url}` with
+  `kind="enrichment_page"`, before `enrich.py:194` builds their material lines.
+  A quarantined result is dropped from `material_parts`.
 - Candidate URLs get the `bad_url_scheme` hard check that observations already
   receive (`heuristics.py:121-128`), so a `javascript:` URI can never reach the
-  candidate list the model picks from.
-- Engine failure keeps the page, matching the existing fail-open policy at
-  `screen/__init__.py:12-13`: screening must never silence the digest.
-- Each drop writes a `screen_verdicts` row with `target_table="enrich_material"`
-  and the URL as `target_key`, giving operators the same visibility as any other
-  quarantine and feeding the tuning grid.
+  candidate list `valid_url` picks from.
+
+Discards become visible via the `FETCH_FAILURES` pattern already in the module
+(`enrich.py:29`): a module-level `SCREEN_DROPS: list[dict]`, cleared by
+`enrich_clusters` alongside `FETCH_FAILURES` (`enrich.py:279`). This avoids
+threading a connection through `enrich_clusters` and `fetch_readable`, neither
+of which takes one. `workers/report.py` — which already has `conn` in scope and
+already surfaces `dict(enrich.FETCH_FAILURES)` into the run summary at
+`report.py:398` — writes one `screen_verdicts` row per drop with
+`target_table="enrich_material"` and the URL as `target_key`, and adds a
+`screen_drops` summary field.
+
+That target table requires a store change: `insert_screen_verdict` validates via
+`_pk_column` (`store.py:705`), which admits only `SCREENED_TABLES`. A
+`VERDICT_ONLY_TABLES = {"enrich_material"}` constant is added, and
+`insert_screen_verdict` validates against the union while `_pk_column` stays
+strict — so verdicts can be logged for material that has no row, but `release()`
+and the promote functions can never be pointed at a table that does not exist.
+`quarantined_rows` iterates `_QUARANTINE_LABELS` and is unaffected.
 
 ## Behavioral layer
 
