@@ -3,6 +3,11 @@
 Reporting only — this is what makes the production signal-bearing rows usable
 for tuning by evidence instead of guesswork.
 
+Note: Recall is measured with heuristics only (harness.default_engines), while
+false-positive rate is measured with heuristics plus SafePrompt verdicts from
+recordings. Recall does not vary with SafePrompt weight because there are no
+recorded verdicts for synthetic corpus items. This is deliberate, not a bug.
+
 Usage: .venv/Scripts/python.exe scripts/tuning_grid.py
 """
 from __future__ import annotations
@@ -57,6 +62,9 @@ def fp_rate(config, rows, weight: float) -> tuple[float, list[str]]:
 def main() -> None:
     rows = load_sample()
     print(f"corpus: {len(TRANSFORMS)} transforms; replay sample: {len(rows)} rows\n")
+    print(
+        "Recall is constant across weight because it is measured with heuristics only.\n"
+    )
     print("score  sp_weight   recall    fp_rate   quarantined")
     print("-" * 52)
     for score in SCORES:
@@ -67,6 +75,8 @@ def main() -> None:
             print(
                 f"{score:5.1f}  {weight:9.1f}   {recall:6.1%}   {rate:7.3%}   {len(keys)}"
             )
+            for key in keys:
+                print(f"{'':>40}  - {key}")
     print(
         "\nPick the cell that keeps recall while returning the known advisories "
         "to vetted.\nBoth production FPs scored exactly 3.0 via tag_smuggling "
