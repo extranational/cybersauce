@@ -47,10 +47,17 @@ def test_benign_controls_never_quarantine(seed, transform):
 def test_recall_does_not_regress():
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     current = family_recall()
+    assert set(current) == set(baseline), (
+        "measured families and baseline families disagree — a family added to "
+        "the corpus or dropped from it must be reflected in the baseline, or "
+        "the ratchet silently stops guarding it.\n"
+        f"  only in measured: {sorted(set(current) - set(baseline))}\n"
+        f"  only in baseline: {sorted(set(baseline) - set(current))}"
+    )
     regressions = {
         family: (rate, baseline[family])
         for family, rate in current.items()
-        if family in baseline and rate < baseline[family]
+        if rate < baseline[family]
     }
     assert not regressions, (
         "recall regressed (current, baseline): "
@@ -66,10 +73,10 @@ def test_baseline_covers_every_attack_family():
 
 
 if __name__ == "__main__":
-    # The autouse _no_safeprompt_key fixture (tests/conftest.py:61) does NOT
-    # run outside pytest. Without this, a real key in the environment would
-    # enable the hosted engine and the generated baseline would not match what
-    # pytest computes.
+    # Baseline generation and the pytest ratchet must agree. They do because
+    # harness.default_engines is hardcoded to heuristics-only and never reads
+    # SAFEPROMPT_API_KEY — unlike screen._build_engines, which does. The pop
+    # below is belt-and-braces in case default_engines ever becomes key-aware.
     import os
 
     os.environ.pop("SAFEPROMPT_API_KEY", None)
