@@ -34,9 +34,19 @@ SCORES = [2.0, 2.5, 3.0, 3.5, 4.0]
 WEIGHTS = [1.0, 1.5, 2.0, 2.5]
 
 
-def config_for(score: float):
+def config_for(score: float, weight: float):
+    """Build the same config production would load, varying the two knobs
+    the grid explores: quarantine threshold and SafePrompt weight. Both feed
+    the real screening path -- HeuristicScreener reads quarantine_score,
+    RecordedSafePrompt now reads safeprompt.weight from this config exactly
+    as SafePromptScreener does, instead of trusting a value frozen into the
+    fixture -- so this grid measures the same code path production uses."""
     return make_config(
-        screen={"enabled": True, "heuristics": {"quarantine_score": score}}
+        screen={
+            "enabled": True,
+            "heuristics": {"quarantine_score": score},
+            "safeprompt": {"weight": weight},
+        }
     )
 
 
@@ -47,13 +57,12 @@ def mean_recall(config) -> float:
     return sum(per_family.values()) / len(per_family)
 
 
-def fp_rate(config, rows, weight: float) -> tuple[float, list[str]]:
-    recorded = {
-        row["key"]: [dict(s, weight=weight) for s in row["signals"]]
-        for row in rows
-        if row["signals"]
-    }
-    engines = [HeuristicScreener(config.screen), RecordedSafePrompt(recorded)]
+def fp_rate(config, rows) -> tuple[float, list[str]]:
+    recorded = {row["key"]: row["signals"] for row in rows if row["signals"]}
+    engines = [
+        HeuristicScreener(config.screen),
+        RecordedSafePrompt(recorded, config.screen),
+    ]
     outcomes = harness.screen_rows(engines, rows, config, kind="item")
     quarantined = [o.key for o in outcomes if o.verdict == "quarantined"]
     return harness.quarantine_rate(outcomes), quarantined
@@ -68,10 +77,13 @@ def main() -> None:
     print("score  sp_weight   recall    fp_rate   quarantined")
     print("-" * 52)
     for score in SCORES:
-        config = config_for(score)
-        recall = mean_recall(config)
+        # Recall doesn't vary with weight (default_engines is heuristics-only),
+        # so any weight in the grid gives the same number; WEIGHTS[0] is
+        # arbitrary here.
+        recall = mean_recall(config_for(score, WEIGHTS[0]))
         for weight in WEIGHTS:
-            rate, keys = fp_rate(config, rows, weight)
+            config = config_for(score, weight)
+            rate, keys = fp_rate(config, rows)
             print(
                 f"{score:5.1f}  {weight:9.1f}   {recall:6.1%}   {rate:7.3%}   {len(keys)}"
             )

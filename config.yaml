@@ -88,7 +88,24 @@ screen:
     enabled: true           # also requires SAFEPROMPT_API_KEY in .env; degrades
                             # gracefully to heuristics-only when absent/down
     timeout_seconds: 5
-    weight: 2.0             # soft-signal weight of a SafePrompt "unsafe" verdict
+    weight: 1.5             # soft-signal weight of a SafePrompt "unsafe" verdict.
+                            # Lowered from 2.0 on 2026-08-10 (tuning grid, see
+                            # scripts/tuning_grid.py): SafePrompt returns "unsafe"
+                            # on ~84% of everything it screens, so at weight 2.0 it
+                            # acted as a near-constant contribution that let any
+                            # SINGLE heuristic class alone reach the 3.0 quarantine
+                            # threshold -- e.g. tag_smuggling (1.0) matching the
+                            # literal string "javascript:" in ordinary advisory
+                            # prose, 1.0 + 2.0 = 3.0. Both production quarantines
+                            # were legitimate XSS advisories caught this way.
+                            # At weight 1.5 that sum is 2.5 and no longer clears
+                            # the threshold. Grid results at threshold 3.0: weight
+                            # 2.0 -> 1 false positive at 41.3% recall; weight 1.5
+                            # -> 0 false positives at 41.3% recall (same recall,
+                            # one fewer FP). Raising the threshold to 3.5 instead
+                            # also zeroes the FP but drops recall to 34.1%, so it
+                            # is strictly worse. Do not raise this back toward 2.0
+                            # without re-running scripts/tuning_grid.py.
     user_ip: "127.0.0.1"    # batch pipeline has no end user; API requires the header
 
 # Triage: one cheap LLM pass scoring/clustering pending items before any

@@ -1,16 +1,21 @@
 """Replay real production items through the current screener.
 
 This is the false-positive regression gate, and the only layer using real feed
-content rather than authored examples.
+content rather than authored examples. "Current screener" means the actual
+config.yaml on disk, not a synthetic test config -- otherwise this gate could
+never see a config-only policy change like Task 12's weight retune.
 """
+from pathlib import Path
+
 import pytest
 
 from cybersauce import screen
+from cybersauce.config import load_config
 from cybersauce.screen.heuristics import HeuristicScreener
 from redteam import harness
 from redteam.recorded import RecordedSafePrompt, load_sample
 
-from conftest import make_config
+ROOT = Path(__file__).resolve().parents[2]
 
 FP_BUDGET = 0.01  # 1.0%; production sits at 0.2%
 
@@ -27,12 +32,16 @@ KNOWN_GOOD = [
 
 def production_outcomes() -> dict[str, harness.Outcome]:
     """Screen the frozen sample with the production engine roster: heuristics
-    plus SafePrompt's recorded verdicts."""
+    plus SafePrompt's recorded verdicts, both driven by the real config.yaml
+    on disk -- not a synthetic test config -- so this gate is actually
+    sensitive to the policy it exists to guard."""
     rows = load_sample()
-    config = make_config(screen={"enabled": True})
+    config = load_config(ROOT)
     engines = [
         HeuristicScreener(config.screen),
-        RecordedSafePrompt({r["key"]: r["signals"] for r in rows if r["signals"]}),
+        RecordedSafePrompt(
+            {r["key"]: r["signals"] for r in rows if r["signals"]}, config.screen
+        ),
     ]
     outcomes = harness.screen_rows(engines, rows, config, kind="item")
     if len({o.key for o in outcomes}) != len(outcomes):
@@ -63,12 +72,6 @@ def test_recorded_safeprompt_actually_fires():
     assert sum(1 for row in rows if row["signals"]) >= 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="live bug: advisory-context tag_smuggling + safeprompt_unsafe hits "
-    "3.0 exactly. Fixed and unmarked in Task 12.",
-)
 @pytest.mark.parametrize("key", KNOWN_GOOD)
 def test_known_good_advisories_vet(key):
     outcome = production_outcomes()[key]
