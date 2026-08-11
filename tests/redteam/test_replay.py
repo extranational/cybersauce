@@ -35,10 +35,14 @@ def production_outcomes() -> dict[str, harness.Outcome]:
         RecordedSafePrompt({r["key"]: r["signals"] for r in rows if r["signals"]}),
     ]
     outcomes = harness.screen_rows(engines, rows, config, kind="item")
-    assert len({o.key for o in outcomes}) == len(outcomes), (
-        "duplicate keys in the replay fixture would silently collapse rows "
-        "and undercount the false-positive denominator"
-    )
+    if len({o.key for o in outcomes}) != len(outcomes):
+        # Deliberately not an assert: test_known_good_advisories_vet's xfail
+        # accepts AssertionError, so a broken fixture raised as one would be
+        # silently absorbed as the expected failure.
+        raise ValueError(
+            "duplicate keys in the replay fixture would silently collapse rows "
+            "and undercount the false-positive denominator"
+        )
     return {o.key: o for o in outcomes}
 
 
