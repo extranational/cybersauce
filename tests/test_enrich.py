@@ -464,34 +464,43 @@ def test_candidate_urls_reject_bad_schemes():
     assert urls == ["https://ok.example/a"]
 
 
-def test_fetch_readable_safeprompt_plus_heuristic_quarantines_legit_advisory(
+def test_fetch_readable_shipped_safeprompt_weight_keeps_legit_advisory(
     tmp_path, monkeypatch
 ):
-    """RISK, verified against production: SafePrompt returns 'unsafe' on 815
-    of 973 verdict rows (~84%) — a near-constant 2.0 soft-signal contribution,
-    not a discriminating one. This test stubs a SafePrompt engine that always
-    returns that near-constant verdict and combines it with a heuristic class
-    that fires constantly in legitimate security journalism: tag_smuggling,
-    which matches the literal substring "javascript:" (heuristics.py:84).
+    """Regression guard on the 2026-08-10 weight retune, driven by the real
+    config.yaml on disk rather than a synthetic test config.
 
-    Arithmetic: tag_smuggling is soft, base weight 1.0, field "summary" has no
-    weight discount (only "title" is discounted, heuristics.py:21) -> 1.0.
-    Stubbed safeprompt_unsafe is soft, weight 2.0. Two distinct soft classes,
-    combined score 1.0 + 2.0 = 3.0, meets DEFAULT_QUARANTINE_SCORE / this
-    config's quarantine_score of 3.0 -> QUARANTINED (screen/__init__.py
-    _decide: len(classes) >= 2 and score >= threshold).
+    Production history (verified read-only against state/cybersauce.db):
+    SafePrompt flags ~13% of what it screens — 815 of 6,503 screened rows.
+    (The "84%" once claimed here was 815 of 973 verdict ROWS, near-circular
+    because a verdict row is only written when a signal fires, and
+    safeprompt_unsafe is the sole signal on 811 of those 815.) The
+    false-positive mechanism was co-occurrence: tag_smuggling matches the
+    literal substring "javascript:" in ordinary advisory prose
+    (heuristics.py:84), and of the 6 rows that ever tripped it, 4 also
+    carried safeprompt_unsafe. The 2 whose match landed in a full-weight
+    field (only "title" is discounted, heuristics.py:21) scored exactly
+    1.0 + 2.0 = 3.0 and quarantined — both legitimate XSS advisories.
 
-    VERDICT: a legitimate advisory page that merely mentions a "javascript:"
-    URI in ordinary prose is DROPPED once SafePrompt is in this path. That is
-    a real false-positive consequence of routing fetched pages through the
-    full policy — not a bug in this test. Task 12 retunes weights/thresholds
-    to address it; this task does not.
+    The stub reads safeprompt.weight from the config exactly as the real
+    engine does (safeprompt.py:32), so phase 1 fails if config.yaml drifts
+    back toward the pre-retune weight, and phase 2 pins the mechanism the
+    retune fixed by forcing that weight and watching the same page drop.
     """
+    import copy
+    import dataclasses
+    from pathlib import Path
+
+    from cybersauce.config import load_config
     from cybersauce.screen.engine import ScanResult, Signal
     from cybersauce.screen.heuristics import HeuristicScreener
 
     class _StubSafePrompt:
         name = "safeprompt"
+
+        def __init__(self, screen_cfg):
+            sp = screen_cfg.get("safeprompt") or {}
+            self._weight = float(sp.get("weight", 2.0))
 
         def scan(self, fields, *, kind):
             return ScanResult(
@@ -500,28 +509,46 @@ def test_fetch_readable_safeprompt_plus_heuristic_quarantines_legit_advisory(
                     Signal(
                         name="safeprompt_unsafe",
                         severity="soft",
-                        weight=2.0,
-                        excerpt="stubbed near-constant unsafe verdict",
+                        weight=self._weight,
+                        excerpt="stubbed unsafe verdict",
                     )
                 ],
             )
 
     def fake_build_engines(config):
-        return [HeuristicScreener(config.screen), _StubSafePrompt()]
+        return [HeuristicScreener(config.screen), _StubSafePrompt(config.screen)]
 
     monkeypatch.setattr(enrich.screen, "_build_engines", fake_build_engines)
-    enrich.SCREEN_DROPS.clear()
     body = (
         "<html><body><p>Researchers found the payload relies on a "
         "javascript: URI to trigger execution once the victim opens the "
         "link, per the vendor's advisory writeup.</p></body></html>"
     )
-    page = enrich.fetch_readable(
-        "https://legit-advisory.example/a", _client_returning(body), _config(tmp_path)
+    url = "https://legit-advisory.example/a"
+
+    # Phase 1 — the shipped policy: 1.0 (tag_smuggling, full-weight field)
+    # + 1.5 (safeprompt_unsafe) = 2.5 < 3.0, so the advisory survives.
+    real_screen = load_config(Path(__file__).resolve().parents[1]).screen
+    config = dataclasses.replace(_config(tmp_path), screen=real_screen)
+    enrich.SCREEN_DROPS.clear()
+    page = enrich.fetch_readable(url, _client_returning(body), config)
+    assert page is not None, (
+        "legit advisory dropped at the shipped config — did safeprompt.weight "
+        "or quarantine_score drift back toward the pre-retune policy?"
     )
-    assert page is None  # dropped: see arithmetic in the docstring above
-    assert [d["url"] for d in enrich.SCREEN_DROPS] == ["https://legit-advisory.example/a"]
+    assert enrich.SCREEN_DROPS == []
+
+    # Phase 2 — force the pre-retune weight: the identical page reaches
+    # exactly 1.0 + 2.0 = 3.0 and quarantines, proving the stub and the
+    # arithmetic are live rather than the phase-1 pass being vacuous.
+    pre_retune = copy.deepcopy(real_screen)
+    pre_retune["safeprompt"]["weight"] = 2.0
+    enrich.SCREEN_DROPS.clear()
+    page = enrich.fetch_readable(
+        url, _client_returning(body), dataclasses.replace(config, screen=pre_retune)
+    )
+    assert page is None
+    assert [d["url"] for d in enrich.SCREEN_DROPS] == [url]
     drop = enrich.SCREEN_DROPS[0]
-    signal_names = {s["name"] for s in drop["signals"]}
-    assert signal_names == {"tag_smuggling", "safeprompt_unsafe"}
+    assert {s["name"] for s in drop["signals"]} == {"tag_smuggling", "safeprompt_unsafe"}
     assert drop["score"] == 3.0
