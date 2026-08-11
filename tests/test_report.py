@@ -967,3 +967,26 @@ def test_sanitized_title_is_used_by_the_run_that_computes_it(pipeline_env, monke
     assert report.run([], config, conn) == 0
     assert seen[k] == "Samsung bans smart TV apps that hijack owner connections."
     assert "No Title" not in "".join(posted)
+
+
+def test_run_summary_records_enrichment_screen_drops(conn):
+    """A dropped page must reach both the verdict log and the run summary.
+
+    test_report.py already imports enrich as enrich_mod; reuse that alias.
+    """
+    from cybersauce.workers import report
+
+    enrich_mod.SCREEN_DROPS.clear()
+    enrich_mod.SCREEN_DROPS.append(
+        {
+            "url": "https://evil.example/a",
+            "kind": "enrichment_page",
+            "score": 3.5,
+            "signals": [{"name": "injection_phrase", "severity": "soft",
+                         "weight": 2.0, "excerpt": "ignore"}],
+        }
+    )
+    summary = report.record_enrichment_drops(conn)
+    assert summary == 1
+    row = store.screen_verdict_for(conn, "enrich_material", "https://evil.example/a")
+    assert row is not None and row["verdict"] == "quarantined"

@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from cybersauce import screen, store
 from cybersauce.pipeline.dedupe import item_key
 
@@ -194,3 +196,28 @@ def test_inbox_drop_lifecycle(conn):
     assert len(drops) == 1 and drops[0]["text"] == "https://newblog.example"
     store.mark_drops_processed(conn, [drop_id])
     assert store.unprocessed_drops(conn) == []
+
+
+# --- screen verdicts ----------------------------------------------------------
+
+def test_verdict_can_be_logged_for_unstored_material(conn):
+    """Enrichment material has no row, but a drop must still be visible."""
+    store.insert_screen_verdict(
+        conn, "enrich_material", "https://evil.example/a", "quarantined", 3.5,
+        [{"name": "injection_phrase", "severity": "soft", "weight": 2.0, "excerpt": "ignore"}],
+        [{"engine": "heuristics"}],
+    )
+    row = store.screen_verdict_for(conn, "enrich_material", "https://evil.example/a")
+    assert row is not None and row["verdict"] == "quarantined"
+
+
+def test_release_still_rejects_unstored_targets(conn):
+    """Verdict logging is looser than promotion; promotion must stay strict or
+    release() would UPDATE a table that does not exist."""
+    with pytest.raises(ValueError, match="not a screened table"):
+        store._release_quarantined(conn, "enrich_material", "https://evil.example/a")
+
+
+def test_unknown_table_still_rejected(conn):
+    with pytest.raises(ValueError, match="not a screened table"):
+        store.insert_screen_verdict(conn, "nonsense", "k", "vetted", 0.0, [], [])

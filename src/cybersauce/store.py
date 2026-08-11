@@ -158,6 +158,11 @@ SCREENED_TABLES = {
     "candidate_items": "id",
 }
 
+# Targets that may carry a verdict but own no row — enrichment material is
+# transient. Deliberately NOT in SCREENED_TABLES: _pk_column guards every
+# dynamic table name used in an UPDATE, so promotion and release stay strict.
+VERDICT_ONLY_TABLES = frozenset({"enrich_material"})
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -702,7 +707,8 @@ def insert_screen_verdict(
     signals: list[dict],
     engines: list[dict],
 ) -> None:
-    _pk_column(table)  # validate table name
+    if table not in VERDICT_ONLY_TABLES:
+        _pk_column(table)  # validate table name
     with conn:
         conn.execute(
             "INSERT INTO screen_verdicts"
@@ -724,7 +730,8 @@ def screen_verdict_for(
     conn: sqlite3.Connection, table: str, key: str | int
 ) -> sqlite3.Row | None:
     """Latest verdict row for one screened row."""
-    _pk_column(table)
+    if table not in VERDICT_ONLY_TABLES:
+        _pk_column(table)
     return conn.execute(
         "SELECT * FROM screen_verdicts WHERE target_table = ? AND target_key = ?"
         " ORDER BY id DESC LIMIT 1",

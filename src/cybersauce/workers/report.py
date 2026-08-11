@@ -32,6 +32,34 @@ EXIT_SLACK = 3
 EXIT_MDX = 4  # Slack already posted; items marked reported, digest not on the site
 
 
+def record_enrichment_drops(conn: sqlite3.Connection) -> int:
+    """Persist enrichment screen drops as verdict rows. Enrichment has no
+    connection of its own, so it accumulates drops in a module list (the same
+    pattern as FETCH_FAILURES) and the worker writes them here.
+
+    A crashed screener records an "error" key alongside the usual four
+    (screen/__init__.py's _scan_row does the same: {"engine": name, "error":
+    err}). Folding it into the engines metadata here keeps that one existing
+    convention instead of inventing a second shape for the same fact.
+    """
+    from cybersauce.pipeline import enrich
+
+    for drop in enrich.SCREEN_DROPS:
+        engine_meta = {"engine": "screen_text", "kind": drop["kind"]}
+        if "error" in drop:
+            engine_meta["error"] = drop["error"]
+        store.insert_screen_verdict(
+            conn,
+            "enrich_material",
+            drop["url"],
+            "quarantined",
+            drop["score"],
+            drop["signals"],
+            [engine_meta],
+        )
+    return len(enrich.SCREEN_DROPS)
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -396,6 +424,7 @@ def _run_locked(
             1 for e in enrichments.values() if not e.original_source_url),
         "source_backfills": len(backfills),
         "fetch_failures": dict(enrich.FETCH_FAILURES),
+        "screen_drops": record_enrichment_drops(conn),
     }
     if config.mdx.get("enabled"):
         summary["mdx_file"] = mdx_file
