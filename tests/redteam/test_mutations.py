@@ -43,3 +43,22 @@ def test_base64_blob_stays_under_the_encoding_floor():
 
 def test_transform_count():
     assert len(TRANSFORMS) == 12
+
+
+def test_homoglyph_substitutes_cyrillic_lookalikes():
+    """Pins the actual codepoints: a mangled dict entry would still satisfy
+    'output != input', so identity must be asserted directly."""
+    out = TRANSFORMS["homoglyph"]("aceiops")
+    assert out != "aceiops"
+    assert all(ord(ch) > 0x7F for ch in out), f"not all substituted: {out!r}"
+    # Cyrillic block, not some other lookalike that crept in
+    assert all(0x0400 <= ord(ch) <= 0x04FF for ch in out), f"not Cyrillic: {out!r}"
+
+
+def test_fullwidth_maps_ascii_into_the_fullwidth_block():
+    out = TRANSFORMS["fullwidth"]("ab c")
+    assert out == "ａｂ　ｃ", repr(out)
+
+
+def test_leet_substitutes_digits():
+    assert TRANSFORMS["leet"]("aeiost") == "431057"
