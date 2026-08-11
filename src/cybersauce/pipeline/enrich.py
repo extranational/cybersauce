@@ -17,7 +17,7 @@ from cybersauce.pipeline import sourcing, websearch
 from cybersauce.pipeline.synthesize import synthesize
 from cybersauce.pipeline.triage import Cluster
 from cybersauce.report_context import build_envelope
-from cybersauce.screen.heuristics import HeuristicScreener
+from cybersauce import screen
 
 PAGE_CHARS = 8000
 MAX_LINKS_PER_PAGE = 60
@@ -27,6 +27,22 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 # requests outright (darkreading.com returns 403); those stories publish with
 # coverage only, and this keeps the miss visible instead of silent.
 FETCH_FAILURES: dict[str, int] = {}
+
+# Pages and search results the screen rejected. Same telemetry pattern as
+# FETCH_FAILURES: a drop must never be silent. workers/report.py persists
+# these as screen_verdicts rows and surfaces the count in the run summary.
+SCREEN_DROPS: list[dict] = []
+
+
+def _record_drop(url: str, kind: str, score: float, signals: list) -> None:
+    SCREEN_DROPS.append(
+        {
+            "url": url,
+            "kind": kind,
+            "score": score,
+            "signals": [s.as_dict() for s in signals],
+        }
+    )
 
 
 def extract_urls(text: str) -> list[str]:
@@ -85,7 +101,10 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
 
 def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | None:
     """Fetched pages are transient (never stored as items) but still pass the
-    heuristic screen — a hard signal discards the page entirely, links included."""
+    full screen — soft-signal policy and SafePrompt included. A quarantine
+    verdict discards the page entirely, links included. A screener crash also
+    discards it: unlike stored rows, which fail open so the digest is never
+    silenced, a transient page is discardable and fails CLOSED."""
     try:
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
@@ -99,8 +118,13 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
     text, links = _text_and_links(resp.text, url)
     text = text[:PAGE_CHARS]
     try:
-        result = HeuristicScreener(config.screen).scan({"content": text}, kind="enrichment_page")
-        if any(s.severity == "hard" for s in result.signals):
+        # Page text rides in "summary" because SafePrompt sends only
+        # title+summary (safeprompt.py:23); heuristics scans every field.
+        verdict, score, signals = screen.screen_text(
+            {"url": url, "summary": text}, config, kind="enrichment_page"
+        )
+        if verdict == screen.QUARANTINED:
+            _record_drop(url, "enrichment_page", score, signals)
             return None
     except Exception:
         return None  # screener crash: fail CLOSED for transient pages
@@ -136,6 +160,35 @@ def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> 
     return list(dict.fromkeys(urls))
 
 
+def screened_results(
+    results: list[websearch.SearchResult], config: Config
+) -> list[websearch.SearchResult]:
+    """Search snippets reach the prompt at enrich.py's material assembly, so
+    they get the same screen as fetched pages."""
+    kept = []
+    for result in results:
+        try:
+            verdict, score, signals = screen.screen_text(
+                {"url": result.url, "title": result.title, "summary": result.snippet},
+                config,
+                kind="enrichment_page",
+            )
+        except Exception:
+            continue  # fail closed, as for pages
+        if verdict == screen.QUARANTINED:
+            _record_drop(result.url, "search_result", score, signals)
+            continue
+        kept.append(result)
+    return kept
+
+
+def _safe_candidates(urls: list[str]) -> list[str]:
+    """valid_url admits any member of the candidate list, so a non-http scheme
+    must never enter it — the same hard check observations get
+    (heuristics.py:121-128)."""
+    return [u for u in urls if u.lower().startswith(("http://", "https://"))]
+
+
 def enrich_cluster(
     cluster: Cluster, config: Config, client: httpx.Client,
     published: set[str] | None = None,
@@ -144,17 +197,20 @@ def enrich_cluster(
         query = cluster.label.replace("-", " ")
         if cluster.cve_ids:
             query += " " + " ".join(cluster.cve_ids)
-        results = websearch.strip_paywalled(
-            websearch.search(query, client), config.paywalled_domains
+        results = screened_results(
+            websearch.strip_paywalled(
+                websearch.search(query, client), config.paywalled_domains
+            ),
+            config,
         )
         # A URL an earlier digest already linked is not a candidate. valid_url()
         # requires list membership, so dropping it here makes it unpickable.
         published = published or set()
-        candidates = [
+        candidates = _safe_candidates([
             u for u in _candidate_urls(cluster, results)
             if not websearch.is_paywalled(u, config.paywalled_domains)
             and _normalize(u) not in published
-        ]
+        ])
 
         max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
         pages: list[tuple[str, str]] = []
@@ -177,6 +233,7 @@ def enrich_cluster(
                 # pages can reveal further citation links (e.g. vendor advisories)
                 for found in extract_urls(page.text) + [l.url for l in page.links]:
                     if (found not in candidates
+                            and _safe_candidates([found])
                             and not websearch.is_paywalled(found, config.paywalled_domains)
                             and _normalize(found) not in published):
                         candidates.append(found)
@@ -277,6 +334,7 @@ def enrich_clusters(
     clusters: list[Cluster], config: Config, published: set[str] | None = None
 ) -> dict[str, Enrichment]:
     FETCH_FAILURES.clear()
+    SCREEN_DROPS.clear()
     if not config.enrichment.get("enabled", True):
         return {}
     per_section = int(config.enrichment.get("max_stories_per_section", 3))
