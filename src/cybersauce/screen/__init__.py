@@ -1,4 +1,4 @@
-"""The security screen: the sole path from raw to vetted state.
+"""The security screen: the sole path from raw to vetted state for stored rows.
 
 Every piece of untrusted input — fetched items, discovery observations,
 inbox-derived observations, candidate history — passes through here before
@@ -6,11 +6,8 @@ any consumer (report, discover merge, curate) can see it. These entry points
 are the only callers of the store's module-private promote/release functions,
 so the raw|vetted|quarantined write path stays inside this package.
 
-Policy: any single hard signal quarantines; soft signals quarantine only when
-their combined score crosses the threshold ACROSS at least two distinct
-signal classes (one class alone can never quarantine — this feed's legitimate
-content quotes attacks all the time). Engine crashes fail OPEN (row vetted,
-error recorded): screening must never silence the digest.
+Material that is never stored (enrichment pages, search snippets) is screened
+by screen_text, which applies the same policy without touching any table.
 """
 from __future__ import annotations
 
@@ -91,6 +88,34 @@ def _decide(signals: list[Signal], config: Config) -> tuple[str, float]:
     if len(classes) >= 2 and score >= threshold:
         return QUARANTINED, score
     return VETTED, score
+
+
+def _screen_with(
+    engines: list[Screener], fields: dict[str, str], config: Config, *, kind: str
+) -> tuple[str, float, list[Signal]]:
+    """Scan with a given engine roster and apply the quarantine policy.
+
+    Unlike _scan_row, engine exceptions PROPAGATE. Callers of stateless
+    screening decide their own failure posture: enrichment pages fail closed
+    (a transient page is discardable), stored rows fail open.
+    """
+    signals: list[Signal] = []
+    for engine in engines:
+        signals.extend(engine.scan(fields, kind=kind).signals)
+    verdict, score = _decide(signals, config)
+    return verdict, score, signals
+
+
+def screen_text(
+    fields: dict[str, str], config: Config, *, kind: str
+) -> tuple[str, float, list[Signal]]:
+    """Screen material that never becomes a row — enrichment pages, search
+    snippets, red-team corpus text.
+
+    The screen remains the sole path from raw to vetted for STORED rows; this
+    covers in-memory material, touching no tables.
+    """
+    return _screen_with(_build_engines(config), fields, config, kind=kind)
 
 
 def _screen_rows(
