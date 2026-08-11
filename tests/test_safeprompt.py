@@ -111,6 +111,67 @@ def test_prompt_truncated_and_raw_html_excluded():
     assert "NEVER-SENT" not in prompt
 
 
+def test_expired_deadline_reports_error_without_calling_out():
+    """Once the enrichment budget is spent, scan() must not spend another 5s
+    timeout — it reports an error, which the fail-closed page path turns into
+    a recorded enrichment_page_error drop."""
+    from cybersauce.screen import safeprompt as sp_mod
+
+    def handler(request):
+        raise AssertionError("no network call after the deadline")
+
+    engine = make_engine(handler)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with sp_mod.enrichment_budget(client, deadline_seconds=0):
+        result = engine.scan(FIELDS, kind="enrichment_page")
+    assert result.signals == []
+    assert "deadline" in result.error
+
+
+def test_enrichment_budget_shares_client():
+    """Within the budget, a screener with no injected client must reuse the
+    run's client instead of opening a fresh httpx.Client per call."""
+    from cybersauce.screen import safeprompt as sp_mod
+
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"safe": True, "threats": []})
+
+    cfg = {**make_config().screen}
+    cfg["safeprompt"] = {"enabled": True, "timeout_seconds": 5, "weight": 2.0}
+    engine = SafePromptScreener(cfg, api_key="sk-test")  # no client injected
+    run_client = httpx.Client(transport=httpx.MockTransport(handler))
+    with sp_mod.enrichment_budget(run_client, deadline_seconds=60):
+        result = engine.scan(FIELDS, kind="enrichment_page")
+    assert result.error is None
+    assert calls == ["https://api.safeprompt.dev/api/v1/validate"]
+
+
+def test_enrichment_budget_disarms_on_exit():
+    from cybersauce.screen import safeprompt as sp_mod
+
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"safe": True})))
+    with sp_mod.enrichment_budget(client, deadline_seconds=0):
+        assert sp_mod._RUN_DEADLINE is not None
+    assert sp_mod._RUN_CLIENT is None and sp_mod._RUN_DEADLINE is None
+
+
+def test_enrich_clusters_disarms_budget(tmp_path):
+    """enrich_clusters must never leak an armed budget into the stored-row
+    screening that follows in the same process."""
+    from cybersauce.pipeline import enrich
+    from cybersauce.screen import safeprompt as sp_mod
+
+    config = make_config(
+        root=tmp_path, screen={"enabled": True}, enrichment={"enabled": True}
+    )
+    assert enrich.enrich_clusters([], config) == {}
+    assert sp_mod._RUN_CLIENT is None and sp_mod._RUN_DEADLINE is None
+
+
 def test_missing_key_disables_engine_pipeline_still_promotes(conn, monkeypatch):
     monkeypatch.delenv("SAFEPROMPT_API_KEY", raising=False)
     config = make_config(screen={"enabled": True})

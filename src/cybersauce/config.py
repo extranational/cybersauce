@@ -59,6 +59,7 @@ _DEFAULT_SCREEN = {
         "enabled": True,
         "timeout_seconds": 5,
         "weight": 2.0,
+        "deadline_seconds": 600,
         "user_ip": "127.0.0.1",
     },
 }

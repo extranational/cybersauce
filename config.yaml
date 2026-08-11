@@ -85,9 +85,24 @@ screen:
                             # to the scanned prefix so no unscanned bytes survive
     allow_patterns: []      # regexes that suppress false-positive soft matches
   safeprompt:
-    enabled: true           # also requires SAFEPROMPT_API_KEY in .env; degrades
-                            # gracefully to heuristics-only when absent/down
+    enabled: true           # also requires SAFEPROMPT_API_KEY in .env. No key
+                            # -> heuristics-only. API down -> stored rows
+                            # degrade to heuristics-only (fail open, error
+                            # recorded); enrichment pages fail CLOSED (dropped
+                            # and recorded) since a transient page is
+                            # discardable. NOTE data egress: enrichment
+                            # screening sends up to 8,000 chars of fetched
+                            # third-party page text per call to the hosted API.
     timeout_seconds: 5
+    deadline_seconds: 600   # wall-clock budget for SafePrompt calls within one
+                            # enrichment run. Without it, a degraded API costs
+                            # ~5s (timeout) per fetched page — worst case ~360
+                            # sequential calls ≈ 30 min, exactly the run lock's
+                            # TTL, so a concurrent cron could steal the lease
+                            # mid-run. After the budget expires, remaining
+                            # pages fail closed with a recorded
+                            # enrichment_page_error drop; stored-row screening
+                            # is unaffected. Precedent: nvd_deadline_seconds.
     weight: 1.5             # soft-signal weight of a SafePrompt "unsafe" verdict.
                             # Lowered from 2.0 on 2026-08-10 (tuning grid, see
                             # scripts/tuning_grid.py). SafePrompt flags ~13% of

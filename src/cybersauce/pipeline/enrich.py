@@ -18,6 +18,7 @@ from cybersauce.pipeline.synthesize import synthesize
 from cybersauce.pipeline.triage import Cluster
 from cybersauce.report_context import build_envelope
 from cybersauce import screen
+from cybersauce.screen import safeprompt
 
 PAGE_CHARS = 8000
 MAX_LINKS_PER_PAGE = 60
@@ -369,8 +370,14 @@ def enrich_clusters(
     per_section = int(config.enrichment.get("max_stories_per_section", 3))
     taken: dict[str, int] = {}
     out: dict[str, Enrichment] = {}
+    deadline = float(
+        (config.screen.get("safeprompt") or {}).get(
+            "deadline_seconds", safeprompt.DEFAULT_DEADLINE_SECONDS
+        )
+    )
     with httpx.Client(follow_redirects=True,
-                      headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
+                      headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}
+                      ) as client, safeprompt.enrichment_budget(client, deadline):
         for cluster in sorted(clusters, key=lambda c: -c.impact):
             section = _section_key(cluster)
             if taken.get(section, 0) >= per_section:

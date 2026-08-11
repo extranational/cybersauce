@@ -12,6 +12,9 @@ Observations are never sent — tiny machine-derived strings, not worth quota.
 """
 from __future__ import annotations
 
+import time
+from contextlib import contextmanager
+
 import httpx
 
 from cybersauce.screen.engine import ScanResult, Signal
@@ -19,8 +22,38 @@ from cybersauce.screen.engine import ScanResult, Signal
 ENGINE_NAME = "safeprompt"
 DEFAULT_API_URL = "https://api.safeprompt.dev/api/v1/validate"
 PROMPT_MAX_CHARS = 8_000
+DEFAULT_DEADLINE_SECONDS = 600
 # Text fields worth a hosted scan; raw_html is deliberately absent.
 _SENT_FIELDS = ("title", "summary")
+
+# Enrichment-run budget, shared across instances: _build_engines constructs a
+# fresh screener per screen_text call, so per-run state cannot live on an
+# instance. enrich_clusters arms this for the duration of a run; outside a
+# run (stored-row screening) no deadline applies and each call opens its own
+# client as before.
+_RUN_CLIENT: httpx.Client | None = None
+_RUN_DEADLINE: float | None = None
+
+
+@contextmanager
+def enrichment_budget(client: httpx.Client, deadline_seconds: float):
+    """Arm the per-run wall-clock budget and share the caller's HTTP client.
+
+    Without a bound, a degraded API costs ~5s (the call timeout) per fetched
+    page across a whole run — worst case ~30 minutes of added wall clock,
+    which is exactly the run lock's TTL, letting a concurrent cron steal the
+    lease mid-run. Once the budget expires, scan() reports an error instead
+    of calling out; enrichment's fail-closed posture then drops the page,
+    visibly (an enrichment_page_error drop), the same as an engine outage.
+    """
+    global _RUN_CLIENT, _RUN_DEADLINE
+    _RUN_CLIENT = client
+    _RUN_DEADLINE = time.monotonic() + float(deadline_seconds)
+    try:
+        yield
+    finally:
+        _RUN_CLIENT = None
+        _RUN_DEADLINE = None
 
 
 class SafePromptScreener:
@@ -36,6 +69,11 @@ class SafePromptScreener:
         self._client = client
 
     def scan(self, fields: dict[str, str], *, kind: str) -> ScanResult:
+        if _RUN_DEADLINE is not None and time.monotonic() >= _RUN_DEADLINE:
+            return ScanResult(
+                engine=self.name,
+                error="skipped: enrichment screening deadline exceeded",
+            )
         if kind == "observation":
             return ScanResult(engine=self.name)
         text = "\n\n".join(
@@ -74,8 +112,11 @@ class SafePromptScreener:
             headers={"X-API-Key": self._api_key, "X-User-IP": self._user_ip},
             json={"prompt": text, "sensitivity": "balanced"},
         )
-        if self._client is not None:
-            resp = self._client.post(**request)
+        client = self._client or _RUN_CLIENT
+        if client is not None:
+            # Shared client (constructor-injected or the enrichment run's):
+            # the per-call timeout still applies per request.
+            resp = client.post(**request, timeout=self._timeout)
         else:
             with httpx.Client(timeout=self._timeout) as client:
                 resp = client.post(**request)
