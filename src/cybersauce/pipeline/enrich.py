@@ -34,15 +34,18 @@ FETCH_FAILURES: dict[str, int] = {}
 SCREEN_DROPS: list[dict] = []
 
 
-def _record_drop(url: str, kind: str, score: float, signals: list) -> None:
-    SCREEN_DROPS.append(
-        {
-            "url": url,
-            "kind": kind,
-            "score": score,
-            "signals": [s.as_dict() for s in signals],
-        }
-    )
+def _record_drop(
+    url: str, kind: str, score: float, signals: list, error: str | None = None
+) -> None:
+    entry = {
+        "url": url,
+        "kind": kind,
+        "score": score,
+        "signals": [s.as_dict() for s in signals],
+    }
+    if error is not None:
+        entry["error"] = error
+    SCREEN_DROPS.append(entry)
 
 
 def extract_urls(text: str) -> list[str]:
@@ -126,7 +129,10 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
         if verdict == screen.QUARANTINED:
             _record_drop(url, "enrichment_page", score, signals)
             return None
-    except Exception:
+    except Exception as e:  # noqa: BLE001 — a transient page is discardable
+        # Fail CLOSED, unlike stored rows: a page is droppable, a digest is not.
+        # Record it anyway — an engine outage must not be invisible.
+        _record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
         return None  # screener crash: fail CLOSED for transient pages
     return Page(text=text, links=links)
 
@@ -173,7 +179,10 @@ def screened_results(
                 config,
                 kind="enrichment_page",
             )
-        except Exception:
+        except Exception as e:  # noqa: BLE001 — a transient result is discardable
+            # Fail closed, as for pages. Record it anyway — an engine outage
+            # must not be invisible.
+            _record_drop(result.url, "search_result_error", 0.0, [], error=str(e)[:300])
             continue  # fail closed, as for pages
         if verdict == screen.QUARANTINED:
             _record_drop(result.url, "search_result", score, signals)
@@ -241,7 +250,7 @@ def enrich_cluster(
         # Attributed links are candidates in their own right: the model may only
         # choose URLs from this list.
         for candidate in attributions:
-            if candidate.url not in candidates:
+            if candidate.url not in candidates and _safe_candidates([candidate.url]):
                 candidates.append(candidate.url)
 
         material_parts = [

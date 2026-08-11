@@ -357,6 +357,84 @@ def test_fetch_readable_fails_closed_on_screener_crash(tmp_path, monkeypatch):
     assert enrich.fetch_readable("https://ok.example/a", client, _config(tmp_path)) is None
 
 
+def test_fetch_readable_screener_crash_records_drop(tmp_path, monkeypatch):
+    """The screener-crash path must not be silent: it still discards the page
+    (fail closed) but must now leave a SCREEN_DROPS trace distinct from a
+    policy quarantine, so an engine outage is visible to operators, not just
+    a discarded page with zero trace."""
+    enrich.SCREEN_DROPS.clear()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(enrich.screen, "screen_text", boom)
+    client = _client_returning("<html><body><p>fine</p></body></html>")
+    page = enrich.fetch_readable("https://ok.example/a", client, _config(tmp_path))
+    assert page is None  # fail-closed behavior unchanged
+    assert len(enrich.SCREEN_DROPS) == 1
+    drop = enrich.SCREEN_DROPS[0]
+    assert drop["url"] == "https://ok.example/a"
+    assert drop["kind"] == "enrichment_page_error"  # distinct from "enrichment_page"
+    assert "engine down" in drop["error"]
+
+
+def test_screened_results_screener_crash_records_drop(tmp_path, monkeypatch):
+    """Same invariant for the search-result screening path: a screener crash
+    must not silently drop a result with no trace."""
+    from cybersauce.pipeline.websearch import SearchResult
+
+    enrich.SCREEN_DROPS.clear()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(enrich.screen, "screen_text", boom)
+    results = [SearchResult(url="https://ok.example/r", title="T", snippet="s")]
+    kept = enrich.screened_results(results, _config(tmp_path))
+    assert kept == []  # fail-closed behavior unchanged
+    assert len(enrich.SCREEN_DROPS) == 1
+    drop = enrich.SCREEN_DROPS[0]
+    assert drop["url"] == "https://ok.example/r"
+    assert drop["kind"] == "search_result_error"  # distinct from "search_result"
+    assert "engine down" in drop["error"]
+
+
+def test_attribution_merge_filters_bad_scheme_urls(tmp_path, monkeypatch):
+    """_safe_candidates must be enforced at the attribution merge site too,
+    not only at the initial candidate build and the page/link extension loop.
+
+    Approach: source_candidates is stubbed to hand back a candidate whose URL
+    has a non-http(s) scheme. _text_and_links never actually produces such a
+    link (it only accepts http(s):// or "/" hrefs), so reaching this through
+    the fully public path would require faking the HTML parser too; stubbing
+    sourcing.source_candidates isolates the merge-site enforcement directly.
+    If the merge did the bare `candidates.append(candidate.url)` from before
+    the fix, this URL would land in `candidates` and the LLM's selection of
+    it would be accepted by valid_url(); with the fix it's filtered out, so
+    the model's chosen URL is rejected as not-a-candidate.
+    """
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, text="<p>x</p>")))
+
+    from cybersauce.pipeline.sourcing import SourceCandidate
+
+    def fake_source_candidates(article_url, links):
+        return [SourceCandidate(url="javascript:alert(1)", anchor="click here",
+                                sentence="s", entity="", corroborated=False,
+                                domain_match=False)]
+
+    monkeypatch.setattr(enrich.sourcing, "source_candidates", fake_source_candidates)
+
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": "javascript:alert(1)",
+                          "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    # The bad-scheme URL never entered `candidates`, so valid_url() rejects it.
+    assert result.best_coverage_url is None
+
+
 def test_search_results_are_screened(tmp_path):
     from cybersauce.pipeline.websearch import SearchResult
 
