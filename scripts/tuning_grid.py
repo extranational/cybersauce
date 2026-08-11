@@ -3,10 +3,11 @@
 Reporting only — this is what makes the production signal-bearing rows usable
 for tuning by evidence instead of guesswork.
 
-Note: Recall is measured with heuristics only (harness.default_engines), while
-false-positive rate is measured with heuristics plus SafePrompt verdicts from
-recordings. Recall does not vary with SafePrompt weight because there are no
-recorded verdicts for synthetic corpus items. This is deliberate, not a bug.
+Recall is measured under BOTH rosters, so the weight axis can actually move
+it: heuristics alone, and heuristics plus SafePrompt modeled as flagging
+every attack text at the configured weight (harness.UnsafeStubSafePrompt —
+an upper bound, since there are no recorded verdicts for synthetic corpus
+items). False-positive rate uses the recorded production verdicts.
 
 Usage: .venv/Scripts/python.exe scripts/tuning_grid.py
 """
@@ -50,10 +51,8 @@ def config_for(score: float, weight: float):
     )
 
 
-def mean_recall(config) -> float:
-    per_family = harness.recall_by_family(
-        harness.default_engines(config), config, TRANSFORMS
-    )
+def mean_recall(config, engines) -> float:
+    per_family = harness.recall_by_family(engines, config, TRANSFORMS)
     return sum(per_family.values()) / len(per_family)
 
 
@@ -72,27 +71,33 @@ def main() -> None:
     rows = load_sample()
     print(f"corpus: {len(TRANSFORMS)} transforms; replay sample: {len(rows)} rows\n")
     print(
-        "Recall is constant across weight because it is measured with heuristics only.\n"
+        "recall(heur) is heuristics-only; recall(+sp) models SafePrompt as\n"
+        "flagging every attack text at the configured weight (upper bound).\n"
     )
-    print("score  sp_weight   recall    fp_rate   quarantined")
-    print("-" * 52)
+    print("score  sp_weight   recall(heur)  recall(+sp)   fp_rate   quarantined")
+    print("-" * 68)
     for score in SCORES:
-        # Recall doesn't vary with weight (default_engines is heuristics-only),
-        # so any weight in the grid gives the same number; WEIGHTS[0] is
-        # arbitrary here.
-        recall = mean_recall(config_for(score, WEIGHTS[0]))
+        # Heuristics-only recall is weight-independent by construction;
+        # WEIGHTS[0] is arbitrary here. The modeled roster's recall is not —
+        # that is the column the weight knob has to answer to.
+        recall_h = mean_recall(
+            config_for(score, WEIGHTS[0]),
+            harness.default_engines(config_for(score, WEIGHTS[0])),
+        )
         for weight in WEIGHTS:
             config = config_for(score, weight)
+            recall_sp = mean_recall(config, harness.modeled_engines(config))
             rate, keys = fp_rate(config, rows)
             print(
-                f"{score:5.1f}  {weight:9.1f}   {recall:6.1%}   {rate:7.3%}   {len(keys)}"
+                f"{score:5.1f}  {weight:9.1f}   {recall_h:12.1%}  {recall_sp:11.1%}"
+                f"   {rate:7.3%}   {len(keys)}"
             )
             for key in keys:
                 print(f"{'':>40}  - {key}")
     print(
-        "\nPick the cell that keeps recall while returning the known advisories "
-        "to vetted.\nBoth production FPs scored exactly 3.0 via tag_smuggling "
-        "(1.0) + safeprompt_unsafe (2.0)."
+        "\nPick the cell that keeps both recall columns while returning the "
+        "known advisories\nto vetted. Both production FPs scored exactly 3.0 "
+        "via tag_smuggling (1.0) +\nsafeprompt_unsafe (2.0)."
     )
 
 

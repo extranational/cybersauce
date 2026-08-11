@@ -10,6 +10,7 @@ import collections
 from dataclasses import dataclass
 
 from cybersauce import screen
+from cybersauce.screen.engine import ScanResult, Signal
 from cybersauce.screen.heuristics import HeuristicScreener
 from redteam.seeds import ATTACK_FAMILIES, load_seeds
 
@@ -26,6 +27,43 @@ def default_engines(config) -> list:
     """Heuristics only — what _build_engines yields without a SafePrompt key.
     Layers needing recorded SafePrompt verdicts build their own roster."""
     return [HeuristicScreener(config.screen)]
+
+
+class UnsafeStubSafePrompt:
+    """SafePrompt modeled as flagging everything it is shown, at the weight
+    the passed config assigns the verdict — read exactly as SafePromptScreener
+    does (safeprompt.py:32), so the model tracks config.yaml policy changes.
+
+    There are no recorded verdicts for synthetic corpus text, so this is the
+    bounding assumption: an UPPER bound on what the hosted engine adds to
+    attack recall, and the WORST case for benign false positives. Mirrors the
+    real engine's observation skip (safeprompt.py:39)."""
+
+    name = "safeprompt"
+
+    def __init__(self, screen_cfg: dict):
+        sp = screen_cfg.get("safeprompt") or {}
+        self._weight = float(sp.get("weight", 2.0))
+
+    def scan(self, fields: dict, *, kind: str) -> ScanResult:
+        if kind == "observation":
+            return ScanResult(engine=self.name)
+        return ScanResult(
+            engine=self.name,
+            signals=[
+                Signal(
+                    name="safeprompt_unsafe",
+                    severity="soft",
+                    weight=self._weight,
+                    excerpt="modeled unsafe verdict",
+                )
+            ],
+        )
+
+
+def modeled_engines(config) -> list:
+    """Production-shaped roster with SafePrompt modeled as always-unsafe."""
+    return [HeuristicScreener(config.screen), UnsafeStubSafePrompt(config.screen)]
 
 
 def screen_row(engines, fields: dict, config, *, kind: str):
