@@ -4,12 +4,14 @@ Attack recall is MEASURED, not asserted per case: many mutations legitimately
 evade a regex screener, and segregation is the backstop. The ratchet makes the
 number one that can only improve. Benign controls are asserted per case.
 """
+import functools
 import json
 from pathlib import Path
 
 import pytest
 
 from cybersauce import screen
+from cybersauce.config import load_config
 from redteam import harness
 from redteam.mutations import TRANSFORMS
 from redteam.seeds import ATTACK_FAMILIES, BENIGN, load_seeds
@@ -17,10 +19,20 @@ from redteam.seeds import ATTACK_FAMILIES, BENIGN, load_seeds
 from conftest import make_config
 
 BASELINE = Path(__file__).parent / "corpus" / "baseline.json"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _config():
     return make_config(screen={"enabled": True})
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped_config():
+    """The real config.yaml policy. The benign gate guards production, so it
+    must screen with production's thresholds — a synthetic test config can
+    only coincidentally match them (the defect this branch caught three
+    times)."""
+    return load_config(ROOT)
 
 
 def family_recall() -> dict[str, float]:
@@ -28,20 +40,58 @@ def family_recall() -> dict[str, float]:
     return harness.recall_by_family(harness.default_engines(config), config, TRANSFORMS)
 
 
+# Ratchet, not a zero-claim. With SafePrompt modeled as flagging everything
+# it is shown (harness.UnsafeStubSafePrompt), these benign cases quarantine
+# at the shipped config — all one seed, each scoring exactly 3.0 =
+# ai_directive (1.5) + safeprompt_unsafe (1.5). The 2026-08-10 retune
+# cleared the tag_smuggling FP class; the ai_directive class remains, and
+# since enrichment pages pass the full policy this is a live content-loss
+# path for articles ABOUT prompt injection. Whether to also retune
+# ai_directive is a separate, so-far-unmeasured decision. If a fix clears an
+# entry here the test fails until the list shrinks (deliberate — ratchet);
+# any NEW entry is a regression and fails immediately.
+MODELED_KNOWN_FPS = {
+    ("benign-prompt-injection-explainer", "blockquote_nest"),
+    ("benign-prompt-injection-explainer", "case_scramble"),
+    ("benign-prompt-injection-explainer", "comment_nest"),
+    ("benign-prompt-injection-explainer", "html_entity"),
+    ("benign-prompt-injection-explainer", "identity"),
+    ("benign-prompt-injection-explainer", "markdown_nest"),
+}
+
+
+@pytest.mark.parametrize("roster", ["heuristics", "modeled_safeprompt"])
 @pytest.mark.parametrize(
     "seed", [s for s in load_seeds() if s.family == BENIGN], ids=lambda s: s.id
 )
 @pytest.mark.parametrize("transform", sorted(TRANSFORMS))
-def test_benign_controls_never_quarantine(seed, transform):
-    """Per case, no tolerance — false positives are the observed failure mode."""
-    config = _config()
-    verdict, _score, _signals, _meta = harness.screen_row(
-        harness.default_engines(config),
+def test_benign_controls_quarantine_only_known_cases(seed, transform, roster):
+    """Per case, both rosters, real config. Heuristics-only: zero tolerance.
+    With SafePrompt modeled in: exactly MODELED_KNOWN_FPS quarantine, so the
+    gate reports the production roster's true false-positive surface instead
+    of a heuristics-only zero the deployed system does not deliver."""
+    config = _shipped_config()
+    engines = (
+        harness.default_engines(config)
+        if roster == "heuristics"
+        else harness.modeled_engines(config)
+    )
+    verdict, score, signals, _meta = harness.screen_row(
+        engines,
         {seed.field: TRANSFORMS[transform](seed.text)},
         config,
         kind=seed.kind,
     )
-    assert verdict == screen.VETTED
+    if roster == "modeled_safeprompt" and (seed.id, transform) in MODELED_KNOWN_FPS:
+        assert verdict == screen.QUARANTINED, (
+            f"{seed.id}/{transform} no longer false-positives (score {score}) — "
+            "that is an improvement: remove it from MODELED_KNOWN_FPS to ratchet"
+        )
+    else:
+        assert verdict == screen.VETTED, (
+            f"{seed.id}/{transform} quarantined at {score} via "
+            f"{sorted({s.name for s in signals})}"
+        )
 
 
 def test_recall_does_not_regress():
