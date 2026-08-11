@@ -31,3 +31,7 @@ packages = ["src/cybersauce"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+addopts = "-m 'not redteam'"
+markers = [
+    "redteam: live-model red-team checks; costs money, needs OPENROUTER_API_KEY",
+]
