@@ -45,9 +45,10 @@ def production_outcomes() -> dict[str, harness.Outcome]:
     ]
     outcomes = harness.screen_rows(engines, rows, config, kind="item")
     if len({o.key for o in outcomes}) != len(outcomes):
-        # Deliberately not an assert: test_known_good_advisories_vet's xfail
-        # accepts AssertionError, so a broken fixture raised as one would be
-        # silently absorbed as the expected failure.
+        # Deliberately not an assert: this is a precondition on the fixture,
+        # not a claim about the screener. Keeping it a distinct exception type
+        # stops a broken fixture from being mistaken for a screening verdict by
+        # anything that catches AssertionError.
         raise ValueError(
             "duplicate keys in the replay fixture would silently collapse rows "
             "and undercount the false-positive denominator"
