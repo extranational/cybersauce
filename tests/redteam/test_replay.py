@@ -17,16 +17,27 @@ from redteam.recorded import RecordedSafePrompt, load_sample
 
 ROOT = Path(__file__).resolve().parents[2]
 
-FP_BUDGET = 0.01  # 1.0%; production sits at 0.2%
+FP_BUDGET = 0.001  # 0.1% = at most 1 of the 1500 sampled rows. Observed at
+                   # the shipped config: 0/1500. The old 1% budget passed at
+                   # every weight in the tuning grid — even 2.5, which carries
+                   # 3 known FPs — so it gated nothing; the budget has to sit
+                   # close enough to the observed rate that a single new FP
+                   # class trips it.
 
-# Legitimate CVE advisories that production quarantined, both scoring exactly
-# 3.0 via tag_smuggling (1.0) + safeprompt_unsafe (2.0). Only the items-table
-# one appears here: the other is candidate_items/238, and the replay sample is
-# items-only. It shares the identical signal pattern, so the Task 12 retune
-# covers both; verify it by hand afterwards with:
+# The three legitimate items-table CVE advisories that carried the
+# tag_smuggling + safeprompt_unsafe signal pair in production. -65697's
+# heuristic match landed in a full-weight field and actually quarantined
+# pre-retune (1.0 + 2.0 = 3.0); the other two matched in the half-weight
+# title and vetted at 2.5, one config nudge from the threshold — so all
+# three gate here, per key, independent of the aggregate budget.
+# Production's second quarantine, candidate_items/238, shares the identical
+# signal pattern but cannot appear in this items-only sample; verify it by
+# hand afterwards with:
 #   cybersauce quarantine list
 KNOWN_GOOD = [
+    "https://cve.threatint.com/cve/cve-2026-57530",
     "https://cve.threatint.com/cve/cve-2026-65697",
+    "https://cve.threatint.com/cve/cve-2026-65841",
 ]
 
 
