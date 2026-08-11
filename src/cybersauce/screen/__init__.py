@@ -125,7 +125,13 @@ def screen_text(
 
     The screen remains the sole path from raw to vetted for STORED rows; this
     covers in-memory material, touching no tables.
+
+    Honors the operator killswitch exactly like _screen_rows: disabled means
+    everything passes unscreened, with a warning.
     """
+    if not config.screen.get("enabled", True):
+        _warn_once("screen: DISABLED — passing text unscreened")
+        return VETTED, 0.0, [], []
     return _screen_with(_build_engines(config), fields, config, kind=kind)
 
 
