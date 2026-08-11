@@ -35,6 +35,10 @@ def production_outcomes() -> dict[str, harness.Outcome]:
         RecordedSafePrompt({r["key"]: r["signals"] for r in rows if r["signals"]}),
     ]
     outcomes = harness.screen_rows(engines, rows, config, kind="item")
+    assert len({o.key for o in outcomes}) == len(outcomes), (
+        "duplicate keys in the replay fixture would silently collapse rows "
+        "and undercount the false-positive denominator"
+    )
     return {o.key: o for o in outcomes}
 
 
@@ -57,6 +61,7 @@ def test_recorded_safeprompt_actually_fires():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="live bug: advisory-context tag_smuggling + safeprompt_unsafe hits "
     "3.0 exactly. Fixed and unmarked in Task 12.",
 )
