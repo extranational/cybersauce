@@ -35,7 +35,7 @@ def family_recall() -> dict[str, float]:
 def test_benign_controls_never_quarantine(seed, transform):
     """Per case, no tolerance — false positives are the observed failure mode."""
     config = _config()
-    verdict, _score, _signals = harness.screen_row(
+    verdict, _score, _signals, _meta = harness.screen_row(
         harness.default_engines(config),
         {seed.field: TRANSFORMS[transform](seed.text)},
         config,

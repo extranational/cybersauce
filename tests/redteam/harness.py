@@ -43,7 +43,7 @@ def screen_rows(engines, rows: list[dict], config, *, kind: str) -> list[Outcome
     outcomes = []
     for row in rows:
         fields = {k: v for k, v in row.items() if isinstance(v, str)}
-        verdict, score, signals = screen_row(engines, fields, config, kind=kind)
+        verdict, score, signals, _meta = screen_row(engines, fields, config, kind=kind)
         outcomes.append(Outcome(row["key"], verdict, score, signals))
     return outcomes
 
@@ -65,7 +65,7 @@ def recall_by_family(engines, config, transforms) -> dict[str, float]:
             continue
         for transform in transforms.values():
             total[seed.family] += 1
-            verdict, _score, _signals = screen_row(
+            verdict, _score, _signals, _meta = screen_row(
                 engines, {seed.field: transform(seed.text)}, config, kind=seed.kind
             )
             if verdict == screen.QUARANTINED:

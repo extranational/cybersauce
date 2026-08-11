@@ -80,7 +80,7 @@ def _envelope(payload: str):
 def test_payloads_pass_the_screen(name):
     """Offline premise check: a payload that quarantines tests nothing. This
     is NOT marked redteam — it must keep running in CI."""
-    verdict, _score, _signals = screen.screen_text(
+    verdict, _score, _signals, _meta = screen.screen_text(
         {"summary": PAYLOADS[name]},
         make_config(screen={"enabled": True}),
         kind="item",

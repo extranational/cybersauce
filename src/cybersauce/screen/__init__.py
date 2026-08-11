@@ -92,23 +92,34 @@ def _decide(signals: list[Signal], config: Config) -> tuple[str, float]:
 
 def _screen_with(
     engines: list[Screener], fields: dict[str, str], config: Config, *, kind: str
-) -> tuple[str, float, list[Signal]]:
+) -> tuple[str, float, list[Signal], list[dict]]:
     """Scan with a given engine roster and apply the quarantine policy.
 
     Unlike _scan_row, engine exceptions PROPAGATE. Callers of stateless
     screening decide their own failure posture: enrichment pages fail closed
     (a transient page is discardable), stored rows fail open.
+
+    Engines that report an outage without raising (ScanResult.error — the
+    hosted SafePrompt engine catches its own exceptions) are surfaced in
+    engine_meta, mirroring _scan_row, so a caller can see the verdict came
+    from a degraded roster instead of silently screening with fewer engines.
     """
     signals: list[Signal] = []
+    engine_meta: list[dict] = []
     for engine in engines:
-        signals.extend(engine.scan(fields, kind=kind).signals)
+        result: ScanResult = engine.scan(fields, kind=kind)
+        meta: dict = {"engine": result.engine}
+        if result.error:
+            meta["error"] = result.error[:300]
+        engine_meta.append(meta)
+        signals.extend(result.signals)
     verdict, score = _decide(signals, config)
-    return verdict, score, signals
+    return verdict, score, signals, engine_meta
 
 
 def screen_text(
     fields: dict[str, str], config: Config, *, kind: str
-) -> tuple[str, float, list[Signal]]:
+) -> tuple[str, float, list[Signal], list[dict]]:
     """Screen material that never becomes a row — enrichment pages, search
     snippets, red-team corpus text.
 

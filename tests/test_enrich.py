@@ -378,6 +378,53 @@ def test_fetch_readable_screener_crash_records_drop(tmp_path, monkeypatch):
     assert "engine down" in drop["error"]
 
 
+def _degraded_roster(monkeypatch):
+    """Roster where SafePrompt reports an outage the way the real engine does:
+    ScanResult(error=...) with no exception (safeprompt.py:49)."""
+    from cybersauce.screen.engine import ScanResult
+    from cybersauce.screen.heuristics import HeuristicScreener
+
+    class _OutageSafePrompt:
+        name = "safeprompt"
+
+        def scan(self, fields, *, kind):
+            return ScanResult(engine=self.name, error="SafePrompt HTTP 503")
+
+    monkeypatch.setattr(
+        enrich.screen,
+        "_build_engines",
+        lambda config: [HeuristicScreener(config.screen), _OutageSafePrompt()],
+    )
+
+
+def test_fetch_readable_engine_reported_outage_fails_closed(tmp_path, monkeypatch):
+    """SafePromptScreener catches its own exceptions, so an outage arrives as
+    ScanResult.error, not a raise. That must get the same fail-CLOSED handling
+    as a crash — before this fix it silently degraded to heuristics-only."""
+    _degraded_roster(monkeypatch)
+    enrich.SCREEN_DROPS.clear()
+    client = _client_returning("<html><body><p>Routine advisory text.</p></body></html>")
+    page = enrich.fetch_readable("https://ok.example/a", client, _config(tmp_path))
+    assert page is None
+    assert len(enrich.SCREEN_DROPS) == 1
+    drop = enrich.SCREEN_DROPS[0]
+    assert drop["kind"] == "enrichment_page_error"
+    assert "safeprompt: SafePrompt HTTP 503" in drop["error"]
+
+
+def test_screened_results_engine_reported_outage_fails_closed(tmp_path, monkeypatch):
+    from cybersauce.pipeline.websearch import SearchResult
+
+    _degraded_roster(monkeypatch)
+    enrich.SCREEN_DROPS.clear()
+    results = [SearchResult(url="https://ok.example/r", title="T", snippet="s")]
+    assert enrich.screened_results(results, _config(tmp_path)) == []
+    assert len(enrich.SCREEN_DROPS) == 1
+    drop = enrich.SCREEN_DROPS[0]
+    assert drop["kind"] == "search_result_error"
+    assert "safeprompt: SafePrompt HTTP 503" in drop["error"]
+
+
 def test_screened_results_screener_crash_records_drop(tmp_path, monkeypatch):
     """Same invariant for the search-result screening path: a screener crash
     must not silently drop a result with no trace."""

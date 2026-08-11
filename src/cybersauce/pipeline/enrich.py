@@ -123,11 +123,22 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
     try:
         # Page text rides in "summary" because SafePrompt sends only
         # title+summary (safeprompt.py:23); heuristics scans every field.
-        verdict, score, signals = screen.screen_text(
+        verdict, score, signals, engine_meta = screen.screen_text(
             {"url": url, "summary": text}, config, kind="enrichment_page"
         )
         if verdict == screen.QUARANTINED:
             _record_drop(url, "enrichment_page", score, signals)
+            return None
+        errors = [m for m in engine_meta if "error" in m]
+        if errors:
+            # An engine that reports an outage without raising (SafePrompt
+            # catches its own exceptions) gets the same fail-CLOSED treatment
+            # as one that crashes: the vetted verdict above came from a
+            # degraded roster, and a transient page is discardable.
+            _record_drop(
+                url, "enrichment_page_error", score, signals,
+                error="; ".join(f"{m['engine']}: {m['error']}" for m in errors),
+            )
             return None
     except Exception as e:  # noqa: BLE001 — a transient page is discardable
         # Fail CLOSED, unlike stored rows: a page is droppable, a digest is not.
@@ -174,7 +185,7 @@ def screened_results(
     kept = []
     for result in results:
         try:
-            verdict, score, signals = screen.screen_text(
+            verdict, score, signals, engine_meta = screen.screen_text(
                 {"url": result.url, "title": result.title, "summary": result.snippet},
                 config,
                 kind="enrichment_page",
@@ -186,6 +197,15 @@ def screened_results(
             continue  # fail closed, as for pages
         if verdict == screen.QUARANTINED:
             _record_drop(result.url, "search_result", score, signals)
+            continue
+        errors = [m for m in engine_meta if "error" in m]
+        if errors:
+            # Engine-reported outage: fail closed, same as a crash (see
+            # fetch_readable) — a degraded-roster vet is not a vet.
+            _record_drop(
+                result.url, "search_result_error", score, signals,
+                error="; ".join(f"{m['engine']}: {m['error']}" for m in errors),
+            )
             continue
         kept.append(result)
     return kept
