@@ -9,6 +9,7 @@ source Slack report (anti-fabrication).
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -16,7 +17,7 @@ from urllib.parse import urlparse
 import yaml
 
 from cybersauce.models import Config
-from cybersauce.pipeline.synthesize import synthesize
+from cybersauce.pipeline.synthesize import EmptyResponseError, synthesize
 from cybersauce.report_context import build_envelope
 from cybersauce.segregation import Envelope
 
@@ -111,11 +112,32 @@ def build_prompt(template: str, report: str, date_iso: str) -> Envelope:
     )
 
 
+# Reasoning budget for the MDX call. Its model override may be a reasoning
+# model (z-ai/glm-5.2 spent the whole 4000-token completion budget thinking on
+# 2026-08-13 and returned empty content twice), and format conversion doesn't
+# need deep reasoning.
+REASONING_MAX_TOKENS = 1000
+
+
 def generate(report: str, config: Config, date_iso: str) -> str:
     prompt = build_prompt(load_template(config.root), report, date_iso)
-    return synthesize(
-        prompt, config, model=config.mdx.get("model"), max_tokens=4000
-    )
+    try:
+        return synthesize(
+            prompt,
+            config,
+            model=config.mdx.get("model"),
+            max_tokens=4000,
+            reasoning={"max_tokens": REASONING_MAX_TOKENS},
+        )
+    except EmptyResponseError as e:
+        # One retry on the main model: a single flaky empty response must not
+        # strand a digest that already posted to Slack. Logged so failure
+        # frequency stays visible even when the retry rescues the run.
+        print(
+            f"MDX model returned empty content, retrying on {config.model}: {e}",
+            file=sys.stderr,
+        )
+        return synthesize(prompt, config, max_tokens=4000)
 
 
 def strip_fences(text: str) -> str:

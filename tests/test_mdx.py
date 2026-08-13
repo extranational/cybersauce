@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 import pytest
 
 from cybersauce.pipeline import mdx
+from cybersauce.pipeline.synthesize import EmptyResponseError
+
+from conftest import make_config
 
 DATE = "2026-07-14T15:00:00Z"
 
@@ -391,3 +394,50 @@ def test_repair_still_fits_overlong_title_alongside_escaping():
     text = text.replace("Patch now.", "Affects marimo < 0.23.15. Patch now.")
     out = check(mdx.repair(text))
     assert r"marimo \< 0.23.15" in out
+
+
+def test_generate_falls_back_to_main_model_on_empty_response(monkeypatch):
+    calls = []
+
+    def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
+        calls.append({"model": model, "reasoning": reasoning})
+        if len(calls) == 1:
+            raise EmptyResponseError("LLM returned an empty response")
+        return "mdx content"
+
+    monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
+    config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
+    assert mdx.generate("report", config, "2026-08-13") == "mdx content"
+    assert calls[0]["model"] == "z-ai/glm-5.2"
+    assert calls[0]["reasoning"] == {"max_tokens": mdx.REASONING_MAX_TOKENS}
+    # Fallback: the configured main model, with no reasoning knob.
+    assert calls[1]["model"] is None
+    assert calls[1]["reasoning"] is None
+
+
+def test_generate_does_not_retry_non_empty_failures(monkeypatch):
+    calls = []
+
+    def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
+        calls.append(model)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
+    config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
+    with pytest.raises(RuntimeError, match="boom"):
+        mdx.generate("report", config, "2026-08-13")
+    assert len(calls) == 1
+
+
+def test_generate_fallback_empty_response_propagates(monkeypatch):
+    calls = []
+
+    def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
+        calls.append(model)
+        raise EmptyResponseError("LLM returned an empty response")
+
+    monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
+    config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
+    with pytest.raises(EmptyResponseError):
+        mdx.generate("report", config, "2026-08-13")
+    assert len(calls) == 2  # one retry, not an infinite loop
