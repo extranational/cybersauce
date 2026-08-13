@@ -44,11 +44,16 @@ DEFAULT_OUT = REPO_ROOT.parent / "site" / "content" / "digests"
 # Both report eras: CyberSauce (bot, bold header) and the earlier
 # Manus CyberSauce (user-posted, italic header). Slack stores emoji as
 # shortcodes (:closed_lock_with_key:), not literal characters.
-HEADER_RE = re.compile(r"^:closed_lock_with_key:\s*[*_](CyberSauce|CyberSauce) Intel")
+HEADER_RE = re.compile(
+    r"^(?::closed_lock_with_key:|🔐)\s*[*_](CyberSauce|CyberSauce) Intel"
+)
 CONTINUATION_RE = re.compile(r"^\(\d+/\d+\)\n")
 # Section headers: emoji shortcode + fully bold/italic line, e.g.
 # ":rotating_light: *ACTIVE EXPLOITS &amp; INCIDENTS*  "
 SECTION_HEADER_RE = re.compile(r"^\s*:([a-z0-9_+'-]+):\s*[*_]([^*_].*?)[*_]\s*$")
+UNICODE_SECTION_HEADER_RE = re.compile(
+    r"^\s*(?P<emoji>\S+)\s+[*_](?P<title>[^*_].*?)[*_]\s*$"
+)
 DROP_LINE_RES = [
     re.compile(r"^_Monitoring .*_\s*$"),
     re.compile(r"^_Sources: .*_\s*$"),
@@ -59,10 +64,18 @@ DROP_LINE_RES = [
 EMOJI = {
     "closed_lock_with_key": "🔐",
     "rotating_light": "🚨",
+    "boom": "💥",
+    "collision": "💥",
     "unlock": "🔓",
     "sleuth_or_spy": "🕵️",
+    "detective": "🕵️",
+    "male-detective": "🕵️",
     "clipboard": "📋",
     "newspaper": "📰",
+    "fire": "🔥",
+    "pushpin": "📌",
+    "page_facing_up": "📄",
+    "paperclip": "📎",
     "rocket": "🚀",
     "briefcase": "💼",
     "mag": "🔍",
@@ -77,6 +90,14 @@ SHORTCODE_RE = re.compile(r":([a-z0-9_+'-]+):")
 # Report section names -> site category registry keys
 # (src/content/digests-categories.ts).
 CATEGORY_MAP = {
+    # Current report sections.
+    "ACTIVE EXPLOITATION": "Active Exploits & Incidents",
+    "BREACHES & INCIDENTS": "Active Exploits & Incidents",
+    "CVEs & KEV": "Vulnerabilities & CVEs",
+    "RESEARCH & DEEP DIVES": "Threat Research & Deep Dives",
+    "ADVISORIES": "Vendor Bulletins & Advisories",
+    "UNDER-REPORTED": "Lesser-Known / Under-Reported",
+    # Legacy report sections.
     "ACTIVE EXPLOITS & INCIDENTS": "Active Exploits & Incidents",
     "VULNERABILITIES & CVEs": "Vulnerabilities & CVEs",
     "THREAT RESEARCH & DEEP DIVES": "Threat Research & Deep Dives",
@@ -222,6 +243,15 @@ STRIKE_RE = re.compile(r"(?<!~)~([^~\n]+)~(?!~)")
 BULLET_RE = re.compile(r"^(\s*)•\s*")
 # A converted list item: "- [Title](url) ..." (source label / summary may follow).
 ITEM_RE = re.compile(r"^- \[(?P<title>[^\]]+)\]\((?P<url>[^)]+)\)")
+# Current story blocks begin with a ranked headline.  The warning glyph may
+# include U+FE0F (emoji presentation), so it cannot safely live in a character
+# class with the other tier glyphs.
+STORY_ITEM_RE = re.compile(
+    r"^(?:↑ UPDATE \| )?(?:🔥|🚨|⚠️?|📌)\s+"
+    r"(?P<impact>\d+)\s+\|\s+\*\*(?P<title>.+?)\*\*(?:\s+.*)?$"
+)
+SOURCE_URL_RE = re.compile(r"📄\s+\[[^\]]+\]\((?P<url>https?://[^)]+)\)")
+COVERAGE_URL_RE = re.compile(r"📎\s+\[[^\]]+\]\((?P<url>https?://[^)]+)\)")
 
 
 def unescape_entities(text: str) -> str:
@@ -245,6 +275,9 @@ def convert_line(line: str) -> str:
     if m:
         emoji = EMOJI.get(m.group(1), "")
         return f"## {emoji} {m.group(2).strip()}".replace("##  ", "## ")
+    m = UNICODE_SECTION_HEADER_RE.match(line)
+    if m:
+        return f"## {m.group('emoji')} {m.group('title').strip()}"
     line = replace_shortcodes(line)
     line = BOLD_RE.sub(r"**\1**", line)
     line = STRIKE_RE.sub(r"~~\1~~", line)
@@ -261,7 +294,7 @@ def convert_body(text: str) -> tuple[str, str | None]:
             continue
         line = convert_line(raw)
         if line.startswith("## ") and first_section is None:
-            first_section = SECTION_HEADER_RE.match(unescape_entities(raw)).group(2).strip()
+            first_section = section_name_from_heading(line)
         lines_out.append(line)
     body = "\n".join(lines_out).strip("\n")
     body = re.sub(r"\n{3,}", "\n\n", body)
@@ -283,7 +316,7 @@ def plain_text(s: str) -> str:
 def make_excerpt(body: str) -> str:
     for line in body.split("\n"):
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or STORY_ITEM_RE.match(line):
             continue
         plain = plain_text(line).lstrip("- ").strip()
         if plain:
@@ -301,26 +334,89 @@ def fit_title(title: str, max_len: int = TITLE_MAX) -> str:
     return truncated.rstrip(" -–—:,") or title[:max_len]
 
 
+def section_name_from_heading(line: str) -> str | None:
+    """Return the registry-mapped section name from a converted MDX h2."""
+    if not line.startswith("## "):
+        return None
+    heading = line[3:].strip()
+    for section in CATEGORY_MAP:
+        if heading == section or heading.endswith(f" {section}"):
+            return section
+    return None
+
+
 def parse_items(body: str) -> list[dict]:
-    """Pull [{title, url, summary}] out of the converted body, in document
-    order (i.e. section-priority order), for use as top_stories candidates."""
-    items: list[dict] = []
+    """Extract top-story candidates from a converted report body.
+
+    Current reports use ranked story blocks such as
+    ``⚠️ 6 | **Headline**``.  Rank those by their embedded impact score,
+    retaining document order for ties, and associate each story with the
+    category represented by its section h2.  Old ``- [Title](url)`` reports
+    remain supported as a fallback.
+    """
+    scored_items: list[dict] = []
+    legacy_items: list[dict] = []
     current: dict | None = None
+    current_section: str | None = None
     for line in body.split("\n"):
         if line.startswith("## "):
+            current_section = section_name_from_heading(line)
             current = None
+            continue
+        story_match = STORY_ITEM_RE.match(line)
+        if story_match:
+            current = {
+                "title": story_match.group("title").strip(),
+                "url": "",
+                "summary": "",
+                "category": CATEGORY_MAP.get(current_section or "", FALLBACK_CATEGORY),
+                "impact": int(story_match.group("impact")),
+                "order": len(scored_items),
+                "source_url": "",
+                "coverage_url": "",
+            }
+            scored_items.append(current)
             continue
         m = ITEM_RE.match(line)
         if m:
-            current = {"title": m.group("title").strip(), "url": m.group("url").strip(), "summary": ""}
-            items.append(current)
+            current = {
+                "title": m.group("title").strip(),
+                "url": m.group("url").strip(),
+                "summary": "",
+                "category": CATEGORY_MAP.get(current_section or "", FALLBACK_CATEGORY),
+            }
+            legacy_items.append(current)
             continue
         if not line.strip():
             current = None
             continue
         if current is not None:
-            current["summary"] = f"{current['summary']} {line.strip()}".strip()
-    return items
+            source = SOURCE_URL_RE.search(line)
+            coverage = COVERAGE_URL_RE.search(line)
+            if "source_url" in current:
+                if source:
+                    current["source_url"] = source.group("url")
+                if coverage:
+                    current["coverage_url"] = coverage.group("url")
+            if (
+                not current["summary"]
+                and not source
+                and not coverage
+                and not line.lstrip().startswith(("- ", "📄", "📎", "👁"))
+            ):
+                current["summary"] = line.strip()
+
+    if not scored_items:
+        return legacy_items
+
+    scored_items.sort(key=lambda item: (-item["impact"], item["order"]))
+    for item in scored_items:
+        source_url = item.pop("source_url")
+        coverage_url = item.pop("coverage_url")
+        item["url"] = source_url or coverage_url
+        item.pop("impact")
+        item.pop("order")
+    return scored_items
 
 
 def yaml_quote(s: str) -> str:
@@ -334,10 +430,14 @@ def render_mdx(report: Report) -> tuple[str, str]:
     dt = datetime.fromtimestamp(report.ts, tz=timezone.utc)
     filename = dt.strftime("%Y-%m-%d-%H%M") + ".mdx"
     body, first_section = convert_body(report.text)
-    category = CATEGORY_MAP.get(first_section or "", FALLBACK_CATEGORY)
 
     items = parse_items(body)
     top_stories = items[:MAX_TOP_STORIES]
+    category = (
+        top_stories[0]["category"]
+        if top_stories
+        else CATEGORY_MAP.get(first_section or "", FALLBACK_CATEGORY)
+    )
     # title must be the top story's headline verbatim (trimmed to fit), never
     # a generic "CyberSauce Intel — <timestamp>" label.
     title = fit_title(top_stories[0]["title"]) if top_stories else f"CyberSauce Digest — {dt.strftime('%B')} {dt.day}, {dt.year}"
