@@ -1,9 +1,30 @@
 """Triage: title sanitization, LLM response parsing, malformed-output defaults."""
 import json
+from datetime import datetime, timezone
 
 import pytest
 
 from cybersauce.pipeline import triage
+
+
+def test_format_story_index_carries_first_reported_age():
+    """Triage must see how old each already-reported story is, so it can tell a
+    genuinely new story from late commentary on a weeks-old incident."""
+    row = {
+        "fingerprint": "hugging-face-autonomous-ai-attack",
+        "headline": "Hugging Face Hacked in Autonomous AI Attack",
+        "cve_ids": "[]",
+        "first_reported": "2026-07-20T05:27:26+00:00",
+    }
+    now = datetime(2026, 8, 14, tzinfo=timezone.utc)
+    line = triage.format_story_index([row], now)
+    assert "hugging-face-autonomous-ai-attack" in line
+    assert "2026-07-20" in line
+    assert "24d" in line  # elapsed span floored to whole days; well past stale
+
+
+def test_format_story_index_empty_is_none_sentinel():
+    assert triage.format_story_index([], now=None) == "(none)"
 
 
 def test_sanitize_title_url_becomes_summary_sentence():

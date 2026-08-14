@@ -34,6 +34,17 @@ def test_load_config_round_trip(tmp_path):
     assert cfg.root == tmp_path
 
 
+def test_repo_stories_memory_outlasts_a_news_cycle():
+    """A major incident is re-covered for weeks. A story-memory window shorter
+    than that lifecycle forgets the original mid-cycle, so late coverage is
+    re-reported as fresh news (the 2026-08-14 Hugging Face think-piece). The
+    shipped window must outlast a typical multi-week cycle."""
+    import pathlib
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    cfg = load_config(repo_root)
+    assert cfg.stories_retention_days >= 30
+
+
 def test_missing_config_key_named(tmp_path):
     write(tmp_path, "config.yaml", "slack_channel: C123\n")
     with pytest.raises(ConfigError, match="model"):

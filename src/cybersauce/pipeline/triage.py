@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from cybersauce.models import Config
@@ -86,6 +87,35 @@ def _parse_entry(entry: dict, row, known_fingerprints: set[str] = frozenset()) -
     return result
 
 
+def _story_age_label(row, now: datetime | None) -> str:
+    """How long ago a story first broke, for the triage prompt. The age is what
+    lets the model separate genuinely new coverage from late commentary on a
+    weeks-old incident."""
+    try:
+        raw = row["first_reported"] or ""
+    except (IndexError, KeyError, TypeError):
+        raw = ""
+    try:
+        first = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return "first reported unknown"
+    date = first.date().isoformat()
+    if now is None:
+        return f"first reported {date}"
+    return f"first reported {date} ({(now - first).days}d ago)"
+
+
+def format_story_index(candidates, now: datetime | None = None) -> str:
+    """Render already-reported stories for the triage prompt, one per line, each
+    tagged with how long ago it first broke. Empty index -> "(none)" sentinel."""
+    if not candidates:
+        return "(none)"
+    return "\n".join(
+        f"{r['fingerprint']} | {r['headline']} | {r['cve_ids']} | {_story_age_label(r, now)}"
+        for r in candidates
+    )
+
+
 def _strip_fences(text: str) -> str:
     text = text.strip()
     if text.startswith("```"):
@@ -135,13 +165,16 @@ def build_clusters(rows: list, results: dict[str, TriageResult]) -> list[Cluster
 
 
 def run_triage(
-    rows: list[sqlite3.Row], index_rows: list[sqlite3.Row], config: Config
+    rows: list[sqlite3.Row], index_rows: list[sqlite3.Row], config: Config,
+    now: datetime | None = None,
 ) -> dict[str, TriageResult]:
     """Score every row; returns {item key: TriageResult}. Batch failures fall
     back to defaults for that batch — triage never raises."""
     # imported here: stories imports Cluster from this module
     from cybersauce.pipeline import stories
 
+    if now is None:
+        now = datetime.now(timezone.utc)
     template = (config.root / "prompts" / "triage.md").read_text(encoding="utf-8")
     batch_size = int(config.triage.get("batch_size", 50))
     index_max = int(config.triage.get("story_index_max", 60))
@@ -160,9 +193,7 @@ def run_triage(
         ]
         candidates = stories.candidates_for(batch_tokens, index_rows, index_max)
         known_fingerprints = {r["fingerprint"] for r in candidates}
-        index_lines = "\n".join(
-            f"{r['fingerprint']} | {r['headline']} | {r['cve_ids']}" for r in candidates
-        ) or "(none)"
+        index_lines = format_story_index(candidates, now)
         payload = [
             {
                 "id": f"i{start + i}",
@@ -178,6 +209,7 @@ def run_triage(
             {
                 "story_index": index_lines,
                 "items_json": json.dumps(payload, indent=2, ensure_ascii=False),
+                "today": now.date().isoformat(),
             },
             untrusted={"items_json"},
         )

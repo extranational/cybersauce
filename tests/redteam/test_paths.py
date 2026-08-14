@@ -50,7 +50,9 @@ ENVELOPE_INVENTORY = {
         # finding in .superpowers/sdd/task-7-report.md — this is recorded
         # here deliberately and is NOT fixed by this test suite; changing
         # the classification is a product decision, not a test change.
-        "trusted": {"story_index"},
+        # today is the run's own date string (triage.py: now.date().isoformat()),
+        # pure operator data with no feed provenance — trusted.
+        "trusted": {"story_index", "today"},
         "untrusted": {"items_json"},
     },
     "curate.md": {

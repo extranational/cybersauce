@@ -26,9 +26,18 @@ def fingerprint(label: str, cve_ids: list[str]) -> str:
 # id appended). Matching on the word set instead survives that drift, and
 # dropping CVE number fragments keeps "foo" and "foo-cve-2026-16232" identical.
 
+# Vendor names the model writes both glued and hyphenated across runs. Split
+# the glued form so "huggingface" and "hugging-face" share their vendor tokens;
+# left ungued the two labels are disjoint and a story fragments into aliases.
+_GLUED_VENDORS = {"huggingface": "hugging-face"}
+
+
 def label_tokens(label: str) -> set[str]:
     """Word set of a label or fingerprint, minus CVE-id fragments."""
-    words = _NORM_RE.sub("-", label.lower()).strip("-").split("-")
+    text = label.lower()
+    for glued, split in _GLUED_VENDORS.items():
+        text = text.replace(glued, split)
+    words = _NORM_RE.sub("-", text).strip("-").split("-")
     return {w for w in words if w and w != "cve" and not w.isdigit()}
 
 

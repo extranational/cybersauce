@@ -44,6 +44,19 @@ def test_label_tokens_is_order_independent():
     assert a == b
 
 
+def test_label_tokens_splits_glued_vendor_names():
+    """The model writes the same vendor both glued and hyphenated across runs:
+    the 2026-07-20 breach was stored as "hugging-face-..." and the 08-14
+    re-coverage as "...-huggingface-...". Ungued, the two share no vendor
+    tokens and a month-long story fragments into unmatchable aliases."""
+    assert {"hugging", "face"} <= stories.label_tokens(
+        "openai-huggingface-authorization-attack")
+    assert stories.similarity(
+        stories.label_tokens("huggingface-breach"),
+        stories.label_tokens("hugging-face-breach"),
+    ) > 0
+
+
 def test_similarity_bounds():
     assert stories.similarity(set(), set()) == 0.0
     assert stories.similarity({"a"}, set()) == 0.0

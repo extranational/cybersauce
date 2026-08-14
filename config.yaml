@@ -185,8 +185,12 @@ enrichment:
                             # backing off at BACKOFF_SECONDS per id could
                             # otherwise stall past the report run lock's TTL
 
-# Published-story memory window for duplicate suppression
-stories_retention_days: 10
+# Published-story memory window for duplicate suppression. Must outlast a major
+# incident's coverage tail: at 10 days the original broke out of memory
+# mid-cycle, so late commentary on a weeks-old event (the 2026-08-14 Hugging
+# Face think-piece) was re-reported as fresh news. Kept well above triage's
+# ~14-day staleness bar so an aging story is still a candidate when it recurs.
+stories_retention_days: 45
 
 # Domains never linked or fetched during enrichment (hard paywalls)
 paywalled_domains:
