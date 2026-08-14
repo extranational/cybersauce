@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 
 # Zero-width and invisible format characters used to smuggle hidden payloads.
@@ -43,9 +44,21 @@ def _reset_delimiter() -> None:
 
 
 def sanitize(text: str) -> str:
-    """Strip anything untrusted content could use to escape its block:
-    the session delimiter, the marker syntax itself, and invisible chars."""
-    out = text.replace(session_delimiter(), "")
+    """Strip anything untrusted content could use to escape its block.
+
+    NFKC-fold first: fullwidth and other compatibility forms of the marker
+    syntax (e.g. '＜＜＜UNTRUSTED_CONTENT_') collapse to their ASCII
+    equivalents and are then removed by the marker strip below, and fullwidth
+    attack text is canonicalized to the plain characters the model reads
+    instead of riding through as an un-normalized lookalike. NFKC does NOT
+    map cross-script confusables (Cyrillic 'а' stays distinct from Latin
+    'a') — full confusable folding is lossy and locale-sensitive, so those
+    remain the screener's and segregation's job, not this pass's.
+
+    Then remove the session delimiter, the marker syntax itself, and the
+    invisible/zero-width format characters (which NFKC leaves in place)."""
+    out = unicodedata.normalize("NFKC", text)
+    out = out.replace(session_delimiter(), "")
     out = out.replace(_MARKER_OPEN, "").replace(_MARKER_CLOSE, "")
     return _INVISIBLE_RE.sub("", out)
 

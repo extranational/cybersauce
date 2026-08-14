@@ -54,8 +54,14 @@ def _build_engines(config: Config) -> list[Screener]:
 def _scan_row(
     engines: list[Screener], fields: dict[str, str], kind: str
 ) -> tuple[list[Signal], list[dict]]:
-    """Run every engine over one row's fields. Crashes degrade to an error
-    entry — fail open."""
+    """Run every engine over one row's fields. A crash never breaks cron, but
+    it does fail CLOSED: an engine that raises leaves the row unscreened by
+    that engine, so we cannot vouch for it and emit a hard signal that
+    quarantines it (releasable by an operator). This is distinct from an
+    engine that reports an *outage* without raising (SafePrompt returns
+    ScanResult.error rather than raising): that degrades to the surviving
+    engines and the row is still decided on their signals, so a hosted-API
+    blip cannot quarantine the whole feed."""
     signals: list[Signal] = []
     engine_meta: list[dict] = []
     for engine in engines:
@@ -63,6 +69,14 @@ def _scan_row(
             result: ScanResult = engine.scan(fields, kind=kind)
         except Exception as e:  # noqa: BLE001 — screening must not break cron
             engine_meta.append({"engine": engine.name, "error": str(e)[:300]})
+            signals.append(
+                Signal(
+                    name="screener_error",
+                    severity="hard",
+                    weight=0.0,
+                    excerpt=f"{engine.name}: {str(e)[:100]}",
+                )
+            )
             print(f"screen: engine {engine.name} failed: {e}", file=sys.stderr)
             continue
         meta: dict = {"engine": result.engine}
@@ -97,7 +111,10 @@ def _screen_with(
 
     Unlike _scan_row, engine exceptions PROPAGATE. Callers of stateless
     screening decide their own failure posture: enrichment pages fail closed
-    (a transient page is discardable), stored rows fail open.
+    on both a crash and an engine-reported outage (a transient page is
+    discardable). Stored rows (_scan_row) fail closed on a crash too, but
+    tolerate a SafePrompt outage by screening on the surviving engines — a
+    hosted-API blip must not quarantine the whole feed.
 
     Engines that report an outage without raising (ScanResult.error — the
     hosted SafePrompt engine catches its own exceptions) are surfaced in

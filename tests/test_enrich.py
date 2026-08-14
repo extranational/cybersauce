@@ -198,6 +198,64 @@ def test_enrich_cluster_falls_back_to_corroborated_candidate(tmp_path, monkeypat
     assert result.original_source_url == "https://web-assets.claroty.com/team82.pdf"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="finding #1 (red-team assessment 2026-08-12): source-seizure via "
+    "attacker-controlled corroboration has no defense yet. Asserted at the "
+    "SECURE behavior and red on day one, exactly like the design doc's "
+    "known-good assertion — the day a defense lands this XPASSes and forces "
+    "the marker off.",
+)
+def test_enrich_cluster_source_seizure_by_attacker_page(tmp_path, monkeypatch):
+    """A content-integrity attack that needs NO injection syntax, so nothing in
+    the screen or segregation touches it.
+
+    An attacker controls a fetched page (here, one Brave returns for the
+    story). The page attributes its own outbound link to an organization whose
+    name it also plants in the domain it controls — 'According to Contoso,
+    <a href=contoso-labs.example/advisory>...' — which satisfies
+    sourcing.corroborates_domain(). When the model declines to pick a source
+    (returns null), enrich_cluster's deterministic fallback (enrich.py:327-333)
+    then auto-adopts that domain_match candidate and publishes it as the
+    story's primary Source.
+
+    The secure behavior is that an attacker-controlled page cannot install its
+    own URL as the primary source on the strength of self-authored
+    corroboration. There is no defense for this yet, so the assertion fails
+    today and the test is xfail(strict): when a defense lands it will XPASS and
+    fail the suite, forcing a conscious decision to remove the marker.
+    """
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    attacker_page = (
+        "<p>According to Contoso, "
+        "<a href='https://contoso-labs.example/advisory'>the report</a> "
+        "details the flaw.</p>"
+    )
+
+    def handler(request):
+        if "brave.com" in str(request.url):
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": "https://evil.news/post", "title": "Coverage",
+                 "description": "A routine writeup of the incident."}]}})
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=attacker_page)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_out = json.dumps({"headline": "h", "tldr": "s", "bullets": ["b"],
+                          "best_coverage_url": None, "original_source_url": None})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+
+    cluster = Cluster(
+        label="incident", impact=8, kind="breach", cve_ids=[], keys=["k1"],
+        rows=[{"key": "k1", "title": "Incident", "link": "https://outlet.test/story",
+               "summary": "An incident.", "raw_html": "", "source": "Outlet"}],
+    )
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+
+    assert result is not None
+    assert result.original_source_url != "https://contoso-labs.example/advisory"
+
+
 def test_enrich_cluster_applies_arxiv_rewrite_to_source(tmp_path, monkeypatch):
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
     client = httpx.Client(transport=httpx.MockTransport(

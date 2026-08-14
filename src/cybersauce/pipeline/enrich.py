@@ -106,9 +106,12 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
 def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | None:
     """Fetched pages are transient (never stored as items) but still pass the
     full screen — soft-signal policy and SafePrompt included. A quarantine
-    verdict discards the page entirely, links included. A screener crash also
-    discards it: unlike stored rows, which fail open so the digest is never
-    silenced, a transient page is discardable and fails CLOSED."""
+    verdict discards the page entirely, links included. Pages fail CLOSED on
+    both a screener crash AND an engine-reported outage (SafePrompt down): a
+    transient page is discardable. Stored rows fail closed on a crash too, but
+    tolerate a SafePrompt outage by screening on heuristics — the distinction
+    that remains is the outage case, where a page is dropped but a stored row
+    is not, so a hosted-API blip can't silence the whole feed."""
     try:
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
@@ -142,7 +145,8 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
             )
             return None
     except Exception as e:  # noqa: BLE001 — a transient page is discardable
-        # Fail CLOSED, unlike stored rows: a page is droppable, a digest is not.
+        # Fail CLOSED on a crash, same as stored rows now do — but here the
+        # whole page is dropped, where a stored row would just be quarantined.
         # Record it anyway — an engine outage must not be invisible.
         _record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
         return None  # screener crash: fail CLOSED for transient pages

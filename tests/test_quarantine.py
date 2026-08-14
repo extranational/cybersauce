@@ -105,7 +105,12 @@ def test_soft_signals_require_two_classes_and_threshold(conn, config, monkeypatc
     assert screen.screen_items(conn, keys2, config) == []
 
 
-def test_engine_crash_fails_open(conn, config, monkeypatch):
+def test_engine_crash_fails_closed(conn, config, monkeypatch):
+    """A screener crash now fails CLOSED: the row could not be fully screened,
+    so it is quarantined (releasable) rather than silently vetted. An engine
+    that merely reports an outage without raising is handled separately (see
+    test_stored_row_safeprompt_outage_still_screens_on_heuristics) and does
+    not quarantine — only a true crash does."""
     class Boom:
         name = "boom"
 
@@ -114,10 +119,13 @@ def test_engine_crash_fails_open(conn, config, monkeypatch):
 
     monkeypatch.setattr(screen, "_build_engines", lambda cfg: [Boom()])
     keys = seed_items(conn, make_item(1))
-    assert screen.screen_items(conn, keys, config) == keys  # feed not silenced
+    assert screen.screen_items(conn, keys, config) == []  # unscreened row not vouched for
+    row = conn.execute("SELECT status FROM items").fetchone()
+    assert row["status"] == "quarantined"
     v = conn.execute("SELECT * FROM screen_verdicts").fetchone()
-    assert v["verdict"] == "vetted"
+    assert v["verdict"] == "quarantined"
     assert "engine exploded" in v["engines"]
+    assert "screener_error" in v["signals"]
 
 
 def test_screen_disabled_promotes_everything(conn, monkeypatch):
