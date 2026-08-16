@@ -131,18 +131,14 @@ def test_dry_run_persists_nothing(conn, monkeypatch, capsys):
 MDX_CONFIG = {"enabled": True, "site_repo": "../site"}
 
 
-def make_mdx(date_iso: str) -> str:
+def make_frontmatter(date_iso: str) -> str:
     return (
         "---\n"
         'title: "Critical RCE in WidgetServer"\n'
         'excerpt: "A critical RCE headlines this run."\n'
         f'date: "{date_iso}"\n'
         'top_category: "Vulnerabilities & CVEs"\n'
-        "---\n"
-        "\n"
-        "## 🔓 VULNERABILITIES & CVEs\n"
-        "\n"
-        "- Something happened. Patch now.\n"
+        "---"
     )
 
 
@@ -157,9 +153,9 @@ def test_mdx_disabled_never_generates(conn, monkeypatch):
     patch_slack_ok(monkeypatch)
 
     def boom(*a, **k):
-        raise AssertionError("mdx.generate called with mdx disabled")
+        raise AssertionError("mdx.generate_frontmatter called with mdx disabled")
 
-    monkeypatch.setattr(report.mdx, "generate", boom)
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", boom)
     assert report.run([], make_config(root=ROOT), conn) == 0
 
 
@@ -168,7 +164,12 @@ def test_mdx_enabled_publishes_and_records(conn, monkeypatch):
     patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
-        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+        report.mdx, "generate_frontmatter",
+        lambda text, config, date_iso: make_frontmatter(date_iso),
+    )
+    monkeypatch.setattr(
+        report.mdx_body, "render_body",
+        lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- Something happened. Patch now.",
     )
     published = {}
 
@@ -194,7 +195,7 @@ def test_mdx_failure_still_marks_reported_exit_4(conn, monkeypatch, capsys):
     def boom(text, config, date_iso):
         raise RuntimeError("model overloaded")
 
-    monkeypatch.setattr(report.mdx, "generate", boom)
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", boom)
     code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
     assert code == report.EXIT_MDX
     rows = conn.execute("SELECT disposition FROM items").fetchall()
@@ -208,7 +209,7 @@ def test_mdx_validation_failure_exit_4(conn, monkeypatch):
     patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
-        report.mdx, "generate", lambda text, config, date_iso: "not mdx at all"
+        report.mdx, "generate_frontmatter", lambda text, config, date_iso: "not mdx at all"
     )
     code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
     assert code == report.EXIT_MDX
@@ -220,7 +221,12 @@ def test_mdx_publish_error_exit_4(conn, monkeypatch):
     patch_llm(monkeypatch, REPORT)
     patch_slack_ok(monkeypatch)
     monkeypatch.setattr(
-        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+        report.mdx, "generate_frontmatter",
+        lambda text, config, date_iso: make_frontmatter(date_iso),
+    )
+    monkeypatch.setattr(
+        report.mdx_body, "render_body",
+        lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- Something happened. Patch now.",
     )
 
     def boom(*a, **k):
@@ -240,7 +246,7 @@ def test_mdx_skipped_on_sentinel(conn, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("mdx must not run on a quiet period")
 
-    monkeypatch.setattr(report.mdx, "generate", boom)
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", boom)
     assert report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn) == 0
 
 
@@ -255,7 +261,7 @@ def test_mdx_skipped_on_slack_failure(conn, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("mdx must not run when Slack failed")
 
-    monkeypatch.setattr(report.mdx, "generate", boom)
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", boom)
     code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
     assert code == report.EXIT_SLACK
 
@@ -264,7 +270,12 @@ def test_dry_run_prints_mdx_without_publishing(conn, monkeypatch, capsys):
     seed(conn)
     patch_llm(monkeypatch, REPORT)
     monkeypatch.setattr(
-        report.mdx, "generate", lambda text, config, date_iso: make_mdx(date_iso)
+        report.mdx, "generate_frontmatter",
+        lambda text, config, date_iso: make_frontmatter(date_iso),
+    )
+    monkeypatch.setattr(
+        report.mdx_body, "render_body",
+        lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- Something happened. Patch now.",
     )
 
     def boom(*a, **k):
@@ -285,7 +296,7 @@ def test_dry_run_mdx_validation_failure_exit_4(conn, monkeypatch, capsys):
     seed(conn)
     patch_llm(monkeypatch, REPORT)
     monkeypatch.setattr(
-        report.mdx, "generate", lambda text, config, date_iso: "garbage"
+        report.mdx, "generate_frontmatter", lambda text, config, date_iso: "garbage"
     )
     code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn, dry_run=True)
     assert code == report.EXIT_MDX

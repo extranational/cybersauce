@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from cybersauce import runlock, store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.models import Config, Source
-from cybersauce.pipeline import mdx, publish, slack
+from cybersauce.pipeline import mdx, mdx_body, publish, slack
 from cybersauce.pipeline.synthesize import NO_RELEVANT_ITEMS, clean_report, synthesize
 from cybersauce.report_context import (
     build_assembly_context,
@@ -362,12 +362,12 @@ def _run_locked(
         if config.mdx.get("enabled") and report.strip() != NO_RELEVANT_ITEMS:
             try:
                 date_iso = mdx.date_iso_for(now)
-                content = mdx.validate(
-                    mdx.repair(
-                        mdx.strip_fences(mdx.generate(report, config, date_iso)), report
-                    ),
-                    date_iso,
+                front = mdx.repair_frontmatter(
+                    mdx.strip_fences(mdx.generate_frontmatter(report, config, date_iso)),
                     report,
+                )
+                content = mdx.validate(
+                    front + "\n\n" + mdx_body.render_body(report), date_iso, report
                 )
             except Exception as e:
                 # A dry run that would fail for real should say so.
@@ -444,9 +444,12 @@ def _publish_mdx(
         return None, None
     try:
         date_iso = mdx.date_iso_for(now)
-        raw = mdx.generate(report_text, config, date_iso)
+        front = mdx.repair_frontmatter(
+            mdx.strip_fences(mdx.generate_frontmatter(report_text, config, date_iso)),
+            report_text,
+        )
         content = mdx.validate(
-            mdx.repair(mdx.strip_fences(raw), report_text), date_iso, report_text
+            front + "\n\n" + mdx_body.render_body(report_text), date_iso, report_text
         )
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
