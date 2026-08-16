@@ -23,6 +23,9 @@ _ITALIC_ONLY_RE = re.compile(r"^_[^_].*_$")
 _SECTION_HEADER_RE = render._HEADER_RE
 _SECTION_PARTS_RE = re.compile(r"^(.*?)\*([^*]+)\*\s*$")
 
+# --- one-liner: "• *Label* (N)[ `CVE`] — <url|src>" (render.one_liner) --------
+_ONE_LINER_RE = re.compile(r"^• \*(.+?)\* \(\d+\)(?: `[^`]+`)? — (.+)$")
+
 # --- inline conversion -------------------------------------------------------
 _LINK_TOKEN_RE = render._REPORT_LINK_RE  # <url> or <url|label>
 _BOLD_RE = re.compile(r"\*([^*]+)\*")
@@ -56,6 +59,13 @@ def render_body(report: str) -> str:
         if _SECTION_HEADER_RE.match(ln):
             hm = _SECTION_PARTS_RE.match(ln)
             out += ["", f"## {hm.group(1).strip()} {hm.group(2).strip()}", ""]
+            i += 1
+            continue
+        om = _ONE_LINER_RE.match(ln)
+        if om:
+            label = mdx._unescape_mrkdwn(om.group(1))
+            src = _convert_inline(om.group(2))
+            out += [f"- **{label}** — {src}", ""]
             i += 1
             continue
         # Generic single-line item (roundup, rolled-up vendor, source-backfill).

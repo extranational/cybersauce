@@ -45,3 +45,28 @@ def test_body_lt_from_entity_is_mdx_escaped():
 
 def test_convert_inline_bold_and_link():
     assert mdx_body._convert_inline("*Acme* <https://x.example/a|site>") == "**Acme** [site](https://x.example/a)"
+
+
+def test_one_liner_drops_score_and_reformats():
+    report = "📋 *ADVISORIES*\n• *Acme patches auth bypass* (6) — <https://acme.example/adv|Acme>"
+    out = mdx_body.render_body(report)
+    assert "- **Acme patches auth bypass** — [Acme](https://acme.example/adv)" in out
+    assert "(6)" not in out
+
+
+def test_one_liner_with_cve_code_drops_code_and_score():
+    report = "📋 *ADVISORIES*\n• *Foo bug* (5) `CVE-2026-9` — <https://foo.example/x|Foo Feed>"
+    out = mdx_body.render_body(report)
+    assert "- **Foo bug** — [Foo Feed](https://foo.example/x)" in out
+
+
+def test_one_liner_without_link_keeps_plain_source():
+    report = "📋 *ADVISORIES*\n• *Bare item* (4) — Some Source"
+    out = mdx_body.render_body(report)
+    assert "- **Bare item** — Some Source" in out
+
+
+def test_source_backfill_line_via_generic_path():
+    report = "📋 *ADVISORIES*\n📄 Source for *Earlier story* — <https://vendor.example/doc|vendor.example>"
+    out = mdx_body.render_body(report)
+    assert "- 📄 Source for **Earlier story** — [vendor.example](https://vendor.example/doc)" in out
