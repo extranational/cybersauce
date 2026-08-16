@@ -1,7 +1,5 @@
 """Deterministic Slack-report -> MDX body conversion. Pure: no LLM, no git."""
-from datetime import datetime, timezone
-
-from cybersauce.pipeline import cve, mdx, mdx_body, render
+from cybersauce.pipeline import cve, mdx, mdx_body
 
 
 def test_section_header_becomes_h2_with_emoji():
@@ -121,6 +119,23 @@ def test_story_block_bold_unlinked_when_no_urls():
     )
     out = mdx_body.render_body(report)
     assert "- **No links at all**" in out
+
+
+def test_story_block_with_empty_summary_keeps_link_and_no_orphan_line():
+    # Non-enriched render.story_block emits an internal blank line when the
+    # source row has an empty summary; the converter must still link the
+    # headline and must not orphan the links line as its own list item.
+    report = (
+        "🚨 *ACTIVE EXPLOITATION*\n"
+        "🔥 9 | *Headline with a real coverage link*\n"
+        "\n"
+        "📎 <https://news.example/x|Coverage: news.example> · 👁 via Feed A"
+    )
+    out = mdx_body.render_body(report)
+    assert "- [Headline with a real coverage link](https://news.example/x)" in out
+    # the links line stays attached, NOT emitted as its own "- 📎 ..." item
+    assert "- 📎" not in out
+    assert "📎 [Coverage: news.example](https://news.example/x) · 👁 via Feed A" in out
 
 
 def test_story_block_update_prefix_kept():

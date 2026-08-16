@@ -29,6 +29,10 @@ _ONE_LINER_RE = re.compile(r"^• \*(.+?)\* \(\d+\)(?: `[^`]+`)? — (.+)$")
 # --- story block -------------------------------------------------------------
 _TIER_EMOJI = r"(?:🔥|🚨|⚠️|📌)"  # alternation, not a char class (see plan)
 _STORY_HEADLINE_RE = re.compile(rf"^(↑ UPDATE \| )?{_TIER_EMOJI} \d+ \| \*(.+?)\*(.*)$")
+# Invariant: every well-formed story block ends with a trailing "👁 via" line
+# (render.story_block always appends one), so matching the bare 📄/📎/👁
+# prefix is sufficient to detect the block's links line. Blank lines inside a
+# block (e.g. an empty summary) are skipped, never treated as terminators.
 _LINKS_LINE_RE = re.compile(r"^(?:📄|📎|👁)")
 _SOURCE_URL_RE = re.compile(r"📄 <([^<>\s|]+)\|")
 _COVERAGE_URL_RE = re.compile(r"📎 <([^<>\s|]+)\|")
@@ -69,9 +73,10 @@ def _emit_story_block(lines: list[str], i: int, out: list[str]) -> int:
             links_line = ln
             i += 1
             break
-        if not ln.strip() or _SECTION_HEADER_RE.match(ln) or _STORY_HEADLINE_RE.match(ln):
+        if _SECTION_HEADER_RE.match(ln) or _STORY_HEADLINE_RE.match(ln):
             break  # malformed block: stop before consuming the next unit
-        body_lines.append(ln)
+        if ln.strip():
+            body_lines.append(ln)
         i += 1
 
     src_url, cov_url = _extract_block_urls(links_line) if links_line else (None, None)
