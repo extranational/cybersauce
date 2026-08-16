@@ -70,3 +70,63 @@ def test_source_backfill_line_via_generic_path():
     report = "📋 *ADVISORIES*\n📄 Source for *Earlier story* — <https://vendor.example/doc|vendor.example>"
     out = mdx_body.render_body(report)
     assert "- 📄 Source for **Earlier story** — [vendor.example](https://vendor.example/doc)" in out
+
+
+ENRICHED_BLOCK = (
+    "🔓 *CVEs & KEV*\n"
+    "🔥 9 | *Critical RCE in WidgetServer* `CVE-2026-1234`\n"
+    "CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch now.\n"
+    "• Who: internet-exposed deployments\n"
+    "• How: crafted request, no auth\n"
+    "📄 <https://vendor.example/adv|Source: vendor.example> · 📎 <https://news.example/x|Coverage: news.example> · 👁 via Feed A, Feed B"
+)
+
+
+def test_story_block_headline_links_to_source_url():
+    out = mdx_body.render_body(ENRICHED_BLOCK)
+    assert "- [Critical RCE in WidgetServer](https://vendor.example/adv) `CVE-2026-1234`" in out
+
+
+def test_story_block_tldr_and_bullets():
+    out = mdx_body.render_body(ENRICHED_BLOCK)
+    assert "CVE-2026-1234 (CVSS 9.8) allows unauthenticated RCE. Patch now." in out
+    assert "  - Who: internet-exposed deployments" in out
+    assert "  - How: crafted request, no auth" in out
+
+
+def test_story_block_links_line_converted():
+    out = mdx_body.render_body(ENRICHED_BLOCK)
+    assert "📄 [Source: vendor.example](https://vendor.example/adv) · 📎 [Coverage: news.example](https://news.example/x) · 👁 via Feed A, Feed B" in out
+
+
+def test_story_block_falls_back_to_coverage_when_no_source():
+    report = (
+        "🚨 *ACTIVE EXPLOITATION*\n"
+        "🚨 7 | *Only coverage here*\n"
+        "A summary sentence.\n"
+        "📎 <https://news.example/y|Coverage: news.example> · 👁 via Feed C"
+    )
+    out = mdx_body.render_body(report)
+    assert "- [Only coverage here](https://news.example/y)" in out
+
+
+def test_story_block_bold_unlinked_when_no_urls():
+    report = (
+        "🚨 *ACTIVE EXPLOITATION*\n"
+        "⚠️ 5 | *No links at all*\n"
+        "A summary sentence.\n"
+        "👁 via Feed D"
+    )
+    out = mdx_body.render_body(report)
+    assert "- **No links at all**" in out
+
+
+def test_story_block_update_prefix_kept():
+    report = (
+        "🚨 *ACTIVE EXPLOITATION*\n"
+        "↑ UPDATE | 🚨 8 | *Situation evolves*\n"
+        "New detail emerged.\n"
+        "📄 <https://vendor.example/u|Source: vendor.example> · 👁 via Feed E"
+    )
+    out = mdx_body.render_body(report)
+    assert "- UPDATE: [Situation evolves](https://vendor.example/u)" in out

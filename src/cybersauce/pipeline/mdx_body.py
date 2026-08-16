@@ -26,6 +26,13 @@ _SECTION_PARTS_RE = re.compile(r"^(.*?)\*([^*]+)\*\s*$")
 # --- one-liner: "• *Label* (N)[ `CVE`] — <url|src>" (render.one_liner) --------
 _ONE_LINER_RE = re.compile(r"^• \*(.+?)\* \(\d+\)(?: `[^`]+`)? — (.+)$")
 
+# --- story block -------------------------------------------------------------
+_TIER_EMOJI = r"(?:🔥|🚨|⚠️|📌)"  # alternation, not a char class (see plan)
+_STORY_HEADLINE_RE = re.compile(rf"^(↑ UPDATE \| )?{_TIER_EMOJI} \d+ \| \*(.+?)\*(.*)$")
+_LINKS_LINE_RE = re.compile(r"^(?:📄|📎|👁)")
+_SOURCE_URL_RE = re.compile(r"📄 <([^<>\s|]+)\|")
+_COVERAGE_URL_RE = re.compile(r"📎 <([^<>\s|]+)\|")
+
 # --- inline conversion -------------------------------------------------------
 _LINK_TOKEN_RE = render._REPORT_LINK_RE  # <url> or <url|label>
 _BOLD_RE = re.compile(r"\*([^*]+)\*")
@@ -44,6 +51,47 @@ def _convert_inline(text: str) -> str:
     return mdx._unescape_mrkdwn(text)
 
 
+def _extract_block_urls(links_line: str) -> tuple[str | None, str | None]:
+    s = _SOURCE_URL_RE.search(links_line)
+    c = _COVERAGE_URL_RE.search(links_line)
+    return (s.group(1) if s else None, c.group(1) if c else None)
+
+
+def _emit_story_block(lines: list[str], i: int, out: list[str]) -> int:
+    m = _STORY_HEADLINE_RE.match(lines[i])
+    update, headline, trailing = m.group(1), m.group(2), m.group(3)
+    i += 1
+    body_lines: list[str] = []
+    links_line: str | None = None
+    while i < len(lines):
+        ln = lines[i]
+        if _LINKS_LINE_RE.match(ln):
+            links_line = ln
+            i += 1
+            break
+        if not ln.strip() or _SECTION_HEADER_RE.match(ln) or _STORY_HEADLINE_RE.match(ln):
+            break  # malformed block: stop before consuming the next unit
+        body_lines.append(ln)
+        i += 1
+
+    src_url, cov_url = _extract_block_urls(links_line) if links_line else (None, None)
+    url = src_url or cov_url
+    head = mdx._unescape_mrkdwn(headline)
+    prefix = "UPDATE: " if update else ""
+    first = f"- {prefix}[{head}]({url})" if url else f"- {prefix}**{head}**"
+    if trailing:
+        first += trailing  # e.g. " `CVE-2026-1234`"
+    out.append(first)
+    for b in body_lines:
+        if b.startswith("• "):
+            out.append("  - " + _convert_inline(b[2:]))
+        else:
+            out.append(_convert_inline(b))
+    if links_line:
+        out.append(_convert_inline(links_line))
+    return i
+
+
 def render_body(report: str) -> str:
     lines = report.splitlines()
     out: list[str] = []
@@ -60,6 +108,10 @@ def render_body(report: str) -> str:
             hm = _SECTION_PARTS_RE.match(ln)
             out += ["", f"## {hm.group(1).strip()} {hm.group(2).strip()}", ""]
             i += 1
+            continue
+        if _STORY_HEADLINE_RE.match(ln):
+            i = _emit_story_block(lines, i, out)
+            out.append("")
             continue
         om = _ONE_LINER_RE.match(ln)
         if om:
