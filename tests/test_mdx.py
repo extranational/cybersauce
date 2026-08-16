@@ -249,7 +249,7 @@ def test_repair_fits_overlong_title_at_word_boundary():
                   " CVE-2026-15410 Exploited in the Wild")
     content = GOOD_MDX.replace('title: "Critical RCE in WidgetServer"',
                                f'title: "{long_title}"')
-    repaired = mdx.repair(content)
+    repaired = mdx.repair_frontmatter(content)
     import re
     title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
     assert len(title) <= mdx.TITLE_MAX
@@ -259,7 +259,7 @@ def test_repair_fits_overlong_title_at_word_boundary():
 
 
 def test_repair_leaves_short_title_and_top_stories_untouched():
-    assert mdx.repair(GOOD_MDX) == GOOD_MDX
+    assert mdx.repair_frontmatter(GOOD_MDX) == GOOD_MDX
 
 
 # --- repair: generic/timestamped titles fall back to top_stories[0] --------
@@ -279,7 +279,7 @@ def swap_frontmatter_title(new: str) -> str:
 def test_repair_replaces_generic_title_with_top_story_headline():
     broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
     assert "generic/timestamped" in errors_of(broken)
-    repaired = mdx.repair(broken)
+    repaired = mdx.repair_frontmatter(broken)
     assert 'title: "Critical RCE in WidgetServer"' in repaired
     assert '  - title: "Critical RCE in WidgetServer"' in repaired  # top_stories untouched
     assert check(repaired)
@@ -287,7 +287,7 @@ def test_repair_replaces_generic_title_with_top_story_headline():
 
 def test_repair_replaces_leading_digit_title_with_top_story_headline():
     broken = swap_frontmatter_title('title: "2026-07-14 digest"')
-    repaired = mdx.repair(broken)
+    repaired = mdx.repair_frontmatter(broken)
     assert 'title: "Critical RCE in WidgetServer"' in repaired
     assert check(repaired)
 
@@ -300,7 +300,7 @@ def test_repair_fits_top_story_headline_used_as_replacement_title():
         '  - title: "Critical RCE in WidgetServer"',
         f'  - title: "{long_headline}"',
     )
-    repaired = mdx.repair(broken)
+    repaired = mdx.repair_frontmatter(broken)
     title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
     assert len(title) <= mdx.TITLE_MAX
     assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
@@ -313,7 +313,7 @@ def test_repair_leaves_generic_title_when_no_top_stories_to_borrow_from():
     broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
     broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
     assert "top_stories" not in broken
-    repaired = mdx.repair(broken)
+    repaired = mdx.repair_frontmatter(broken)
     assert "generic/timestamped" in errors_of(repaired)
 
 
@@ -325,7 +325,7 @@ def test_repair_recovers_generic_title_from_report_when_top_stories_missing():
     broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
     assert "top_stories" not in broken
     report = "🔥 9 | *Critical RCE in WidgetServer*\n"
-    repaired = mdx.repair(broken, report)
+    repaired = mdx.repair_frontmatter(broken, report)
     assert 'title: "Critical RCE in WidgetServer"' in repaired
     assert check(repaired)
 
@@ -353,65 +353,42 @@ def test_best_report_headline_returns_none_when_no_story_lines():
     assert mdx._best_report_headline("no story lines here") is None
 
 
-# --- repair: deterministic escaping of MDX control chars in the body -------
-# CVE descriptions routinely carry version comparisons ("marimo < 0.23.15").
-# escape_mrkdwn renders those as '&lt;' for Slack, and the MDX model is asked
-# to re-escape them as '\<'. It complies most of the time; across 46 recorded
-# runs it slipped 10 times, and each slip discarded the whole digest. Escaping
-# is mechanical, so code does it rather than the model.
-
-def test_repair_escapes_unescaped_lt_in_body():
-    broken = swap("Patch now.", "Affects marimo < 0.23.15. Patch now.")
-    assert "unescaped '<'" in errors_of(broken)
-    assert check(mdx.repair(broken))
-
-
-def test_repair_escapes_unescaped_braces_in_body():
-    broken = swap("Patch now.", "Set {debug} to false. Patch now.")
-    assert "unescaped brace" in errors_of(broken)
-    assert check(mdx.repair(broken))
-
-
 def test_repair_never_escapes_frontmatter():
     r"""'\<' inside a YAML double-quoted scalar is a scanner error, so the
     frontmatter must be left exactly as-is."""
     text = swap('excerpt: "A CVSS 9.8 unauthenticated RCE in WidgetServer headlines this run."',
                 'excerpt: "Affects marimo < 0.23.15 and similar builds."')
-    repaired = mdx.repair(text)
+    repaired = mdx.repair_frontmatter(text)
     assert 'excerpt: "Affects marimo < 0.23.15 and similar builds."' in repaired
     assert check(repaired)
-
-
-def test_repair_does_not_double_escape():
-    already = swap("Patch now.", r"Affects marimo \< 0.23.15. Patch now.")
-    assert mdx.repair(already) == already
-    assert check(already)
 
 
 def test_repair_still_fits_overlong_title_alongside_escaping():
     long_title = "Critical Remote Code Execution Chain Discovered in WidgetServer Core Affecting Many Versions"
     text = swap('title: "Critical RCE in WidgetServer"\n', f'title: "{long_title}"\n')
-    text = text.replace("Patch now.", "Affects marimo < 0.23.15. Patch now.")
-    out = check(mdx.repair(text))
-    assert r"marimo \< 0.23.15" in out
+    title = re.search(r'^title: "(.*)"$', mdx.repair_frontmatter(text), re.M).group(1)
+    assert len(title) <= mdx.TITLE_MAX
+    assert title.startswith("Critical Remote Code Execution Chain Discovered in WidgetServer")
 
 
 def test_generate_falls_back_to_main_model_on_empty_response(monkeypatch):
     calls = []
 
     def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
-        calls.append({"model": model, "reasoning": reasoning})
+        calls.append({"model": model, "max_tokens": max_tokens, "reasoning": reasoning})
         if len(calls) == 1:
             raise EmptyResponseError("LLM returned an empty response")
         return "mdx content"
 
     monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
     config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
-    assert mdx.generate("report", config, "2026-08-13") == "mdx content"
+    assert mdx.generate_frontmatter("report", config, "2026-08-13") == "mdx content"
     assert calls[0]["model"] == "z-ai/glm-5.2"
+    assert calls[0]["max_tokens"] == mdx.FRONTMATTER_MAX_TOKENS
     assert calls[0]["reasoning"] == {"max_tokens": mdx.REASONING_MAX_TOKENS}
     # Fallback: the configured main model, with no reasoning knob.
     assert calls[1]["model"] is None
+    assert calls[1]["max_tokens"] == mdx.FRONTMATTER_MAX_TOKENS
     assert calls[1]["reasoning"] is None
 
 
@@ -425,7 +402,7 @@ def test_generate_does_not_retry_non_empty_failures(monkeypatch):
     monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
     config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
     with pytest.raises(RuntimeError, match="boom"):
-        mdx.generate("report", config, "2026-08-13")
+        mdx.generate_frontmatter("report", config, "2026-08-13")
     assert len(calls) == 1
 
 
@@ -439,5 +416,5 @@ def test_generate_fallback_empty_response_propagates(monkeypatch):
     monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
     config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
     with pytest.raises(EmptyResponseError):
-        mdx.generate("report", config, "2026-08-13")
+        mdx.generate_frontmatter("report", config, "2026-08-13")
     assert len(calls) == 2  # one retry, not an infinite loop

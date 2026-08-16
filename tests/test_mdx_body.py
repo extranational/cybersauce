@@ -1,5 +1,7 @@
 """Deterministic Slack-report -> MDX body conversion. Pure: no LLM, no git."""
-from cybersauce.pipeline import mdx_body
+from datetime import datetime, timezone
+
+from cybersauce.pipeline import cve, mdx, mdx_body, render
 
 
 def test_section_header_becomes_h2_with_emoji():
@@ -130,3 +132,41 @@ def test_story_block_update_prefix_kept():
     )
     out = mdx_body.render_body(report)
     assert "- UPDATE: [Situation evolves](https://vendor.example/u)" in out
+
+
+def test_long_roundup_renders_every_cve_no_truncation():
+    """The 2026-08-15 bug: a long roundup overran the LLM token cap and the
+    body truncated mid-URL. The deterministic converter must emit every CVE."""
+    entries = [
+        cve.CveInfo(
+            cve_id=f"CVE-2026-730{n:02d}", cvss=9.4, kev=False,
+            vendor="SiYuan", product="", title="stored XSS",
+            link=f"https://cve.example.com/CVE-2026-730{n:02d}",
+        )
+        for n in range(16)
+    ]
+    roundup = cve.build_roundup(entries, rollup_threshold=100)  # no rollup
+    report = "🔓 *CVEs & KEV*\n" + roundup
+    out = mdx_body.render_body(report)
+    for n in range(16):
+        assert f"CVE-2026-730{n:02d}" in out
+
+
+def test_round_trip_body_passes_validate():
+    """A body built from real render primitives, wrapped in stub frontmatter,
+    must pass the unchanged validate()."""
+    date = "2026-08-15T15:00:00Z"
+    entries = [cve.CveInfo(
+        cve_id="CVE-2026-0001", cvss=9.9, kev=True, vendor="Acme", product="Widget",
+        title="heap overflow", link="https://cve.example.com/CVE-2026-0001")]
+    report = "🔓 *CVEs & KEV*\n" + cve.build_roundup(entries)
+    body = mdx_body.render_body(report)
+    front = (
+        "---\n"
+        'title: "Acme Widget heap overflow"\n'
+        'excerpt: "A CVSS 9.9 heap overflow in Acme Widget headlines this run."\n'
+        f'date: "{date}"\n'
+        'top_category: "Vulnerabilities & CVEs"\n'
+        "---"
+    )
+    mdx.validate(front + "\n\n" + body, date, report)  # must not raise

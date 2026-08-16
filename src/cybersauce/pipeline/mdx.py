@@ -112,32 +112,30 @@ def build_prompt(template: str, report: str, date_iso: str) -> Envelope:
     )
 
 
-# Reasoning budget for the MDX call. Its model override may be a reasoning
-# model (z-ai/glm-5.2 spent the whole 4000-token completion budget thinking on
-# 2026-08-13 and returned empty content twice), and format conversion doesn't
-# need deep reasoning.
+# Reasoning budget for the frontmatter call. Its model override may be a
+# reasoning model; frontmatter conversion does not need deep reasoning.
 REASONING_MAX_TOKENS = 1000
+# The frontmatter is a few hundred tokens; this cap makes truncation of the
+# LLM output impossible while leaving ample headroom.
+FRONTMATTER_MAX_TOKENS = 1500
 
 
-def generate(report: str, config: Config, date_iso: str) -> str:
+def generate_frontmatter(report: str, config: Config, date_iso: str) -> str:
     prompt = build_prompt(load_template(config.root), report, date_iso)
     try:
         return synthesize(
             prompt,
             config,
             model=config.mdx.get("model"),
-            max_tokens=4000,
+            max_tokens=FRONTMATTER_MAX_TOKENS,
             reasoning={"max_tokens": REASONING_MAX_TOKENS},
         )
     except EmptyResponseError as e:
-        # One retry on the main model: a single flaky empty response must not
-        # strand a digest that already posted to Slack. Logged so failure
-        # frequency stays visible even when the retry rescues the run.
         print(
-            f"MDX model returned empty content, retrying on {config.model}: {e}",
+            f"MDX frontmatter empty, retrying on {config.model}: {e}",
             file=sys.stderr,
         )
-        return synthesize(prompt, config, max_tokens=4000)
+        return synthesize(prompt, config, max_tokens=FRONTMATTER_MAX_TOKENS)
 
 
 def strip_fences(text: str) -> str:
@@ -148,17 +146,6 @@ def strip_fences(text: str) -> str:
     if text.rstrip().endswith("```"):
         text = text.rstrip()[:-3]
     return text.strip()
-
-
-def _split_front_body(text: str) -> tuple[str, str] | None:
-    """(everything through the closing '---' line, body) or None when the
-    frontmatter delimiters are missing — validate() reports that separately."""
-    if not text.startswith("---\n"):
-        return None
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return None
-    return text[: end + 5], text[end + 5 :]
 
 
 def _escape_body(body: str) -> str:
@@ -180,28 +167,13 @@ def _fit_title(title: str) -> str:
     return cut
 
 
-def repair(text: str, source_report: str = "") -> str:
-    r"""Deterministic fixes for LLM slips that validate() would otherwise
-    reject.
-
-    1. An over-long frontmatter title (the prompt's 70-char instruction is
-       routinely ignored for long enriched headlines) is cut at a word
-       boundary with trailing punctuation and dangling connectors dropped.
-    2. A generic/timestamped frontmatter title (the model reverts to the
-       Slack header's own label instead of the top story's headline) is
-       replaced with top_stories[0]'s title — the prompt defines that as the
-       same top story, so this is a mechanical substitution, not a guess —
-       then fit to TITLE_MAX the same way an overlong title is. When
-       top_stories is itself missing or unusable, fall back to the
-       highest-impact headline in `source_report` (see
-       `_best_report_headline`) — code-computed, so it can't slip the way an
-       LLM-chosen title can.
-    3. Unescaped '<', '{' and '}' in the body are escaped. CVE descriptions
-       carry version comparisons ('marimo < 0.23.15') that reach the model as
-       '&lt;' and must come back as '\<'. Escaping is a mechanical
-       transformation, so it belongs in code — asking the model for it cost
-       10 discarded digests in 46 runs.
-    """
+def repair_frontmatter(text: str, source_report: str = "") -> str:
+    r"""Deterministic fixes for LLM frontmatter slips that validate() would
+    reject: an over-long title is cut at a word boundary; a
+    generic/timestamped title is replaced with top_stories[0]'s title, or the
+    highest-impact headline from source_report when top_stories is unusable.
+    Body escaping now lives in mdx_body.render_body, so this touches only the
+    frontmatter title line."""
     def fit(match: re.Match) -> str:
         title = match.group(2)
         if _is_generic_title(title):
@@ -214,12 +186,7 @@ def repair(text: str, source_report: str = "") -> str:
                     title = fallback
         return f"{match.group(1)}{_fit_title(title)}{match.group(3)}"
 
-    text = _TITLE_LINE_RE.sub(fit, text, count=1)
-    split = _split_front_body(text)
-    if split is None:
-        return text
-    front, body = split
-    return front + _escape_body(body)
+    return _TITLE_LINE_RE.sub(fit, text, count=1)
 
 
 def filename_for(now: datetime) -> str:
