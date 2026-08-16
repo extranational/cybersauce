@@ -68,7 +68,9 @@ def _is_generic_title(title: str) -> bool:
 
 # render.story_block()'s line1: "[↑ UPDATE | ]{emoji} {impact} | *{headline}*".
 # Impact is a plain int (render.tier_emoji), so parsing it back out is safe.
-_STORY_HEADLINE_RE = re.compile(r"^(?:↑ UPDATE \| )?[🔥🚨⚠️📌] (\d+) \| \*(.+?)\*", re.M)
+# Tier emoji as an alternation, not a char class: ⚠️ is two code points
+# (U+26A0 U+FE0F), so a char class matches only U+26A0 and skips the line.
+_STORY_HEADLINE_RE = re.compile(r"^(?:↑ UPDATE \| )?(?:🔥|🚨|⚠️|📌) (\d+) \| \*(.+?)\*", re.M)
 
 
 def _unescape_mrkdwn(text: str) -> str:

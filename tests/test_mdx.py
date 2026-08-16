@@ -349,6 +349,13 @@ def test_best_report_headline_unescapes_mrkdwn():
     assert mdx._best_report_headline(report) == "Foo & Bar <Baz>"
 
 
+def test_best_report_headline_matches_warning_tier_emoji():
+    # ⚠️ is two code points (U+26A0 U+FE0F); a char class would match only the
+    # first and skip the line. Its headline must still be found.
+    report = "⚠️ 5 | *Some headline*\n"
+    assert mdx._best_report_headline(report) == "Some headline"
+
+
 def test_best_report_headline_returns_none_when_no_story_lines():
     assert mdx._best_report_headline("no story lines here") is None
 
