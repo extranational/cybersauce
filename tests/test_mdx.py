@@ -330,6 +330,41 @@ def test_repair_recovers_generic_title_from_report_when_top_stories_missing():
     assert check(repaired)
 
 
+def test_repair_uses_fallback_title_when_no_story_headline_anywhere():
+    # CVE-only digest: no top_stories, and no story-block line in the report,
+    # so the only headline available is the caller-supplied CVE fallback.
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
+    broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
+    assert "top_stories" not in broken
+    repaired = mdx.repair_frontmatter(
+        broken, "no story lines here", fallback_title="Critical RCE in WidgetServer"
+    )
+    assert 'title: "Critical RCE in WidgetServer"' in repaired
+    assert check(repaired)
+
+
+def test_repair_prefers_report_story_headline_over_fallback_title():
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — July 14"')
+    broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
+    report = "🔥 9 | *Critical RCE in WidgetServer*\n"
+    repaired = mdx.repair_frontmatter(
+        broken, report, fallback_title="A weaker CVE headline"
+    )
+    assert 'title: "Critical RCE in WidgetServer"' in repaired
+    assert "weaker CVE headline" not in repaired
+
+
+def test_repair_fallback_title_still_fits_overlong_headline():
+    long_headline = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
+                     " CVE-2026-15410 Exploited in the Wild")
+    broken = swap_frontmatter_title('title: "CyberSauce Intel — now"')
+    broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
+    repaired = mdx.repair_frontmatter(broken, "", fallback_title=long_headline)
+    title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
+    assert len(title) <= mdx.TITLE_MAX
+    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
+
+
 def test_best_report_headline_picks_highest_impact():
     report = (
         "⚠️ 5 | *Lower impact story*\n"

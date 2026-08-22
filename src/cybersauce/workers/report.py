@@ -241,12 +241,17 @@ def _run_locked(
     if not dry_run:
         store.set_disposition(conn, floor_verdict.below_floor_keys, "below_floor")
     published_cve_keys = set(floor_verdict.publish_keys)
-    cve_roundup = cve.build_roundup([
+    roundup_entries = [
         e for e in cve.entries_from_items(
             [r for r in cve_rows if r["key"] in published_cve_keys],
             results, cvss_map)
         if e.cve_id in floor_verdict.allowed_ids
-    ])
+    ]
+    cve_roundup = cve.build_roundup(roundup_entries)
+    # A CVE-roundup-only digest has no story block for the MDX title to borrow;
+    # the top CVE's headline is the deterministic fallback. Computed from the
+    # entries before build_roundup's high-volume rollup collapses them.
+    top_cve_headline = cve.top_headline(roundup_entries)
     # Mid-tier CVE clusters never render as story blocks (they only ever show
     # up in the code-built roundup above), so `renderable` excludes them
     # entirely. But such a cluster still *publishes* when at least one of its
@@ -361,13 +366,8 @@ def _run_locked(
         print(report)
         if config.mdx.get("enabled") and report.strip() != NO_RELEVANT_ITEMS:
             try:
-                date_iso = mdx.date_iso_for(now)
-                front = mdx.repair_frontmatter(
-                    mdx.strip_fences(mdx.generate_frontmatter(report, config, date_iso)),
-                    report,
-                )
-                content = mdx.validate(
-                    front + "\n\n" + mdx_body.render_body(report), date_iso, report
+                content = _build_mdx_content(
+                    report, config, mdx.date_iso_for(now), top_cve_headline
                 )
             except Exception as e:
                 # A dry run that would fail for real should say so.
@@ -394,7 +394,7 @@ def _run_locked(
             print(f"Slack failure: {e}", file=sys.stderr)
             return EXIT_SLACK
         print(f"posted {posted} message(s) to {config.slack_channel}")
-        mdx_file, mdx_error = _publish_mdx(report, config, now)
+        mdx_file, mdx_error = _publish_mdx(report, config, now, top_cve_headline)
         stories.record_published(
             conn, renderable + published_midtier_cve_clusters, enrichments,
             matched=matched)
@@ -433,8 +433,39 @@ def _run_locked(
     return EXIT_MDX if mdx_error else EXIT_OK
 
 
+# One retry: a malformed frontmatter (dropped delimiter, invalid YAML) is
+# usually a transient LLM slip, and synthesize samples at temperature>0, so a
+# fresh draw generally clears it. The body is rendered deterministically, so
+# only the frontmatter is re-generated. Deliberately not repaired in place:
+# reconstructing a truncated frontmatter would launder half-written content
+# past the gate that protects the site build (see the design discussion).
+MDX_MAX_ATTEMPTS = 2
+
+
+def _build_mdx_content(
+    report_text: str, config: Config, date_iso: str, fallback_title: str | None = None
+) -> str:
+    """Generate frontmatter (LLM) + render body (deterministic) + validate into
+    the final MDX file, retrying frontmatter generation once on a validation
+    failure. Returns the validated content or raises the last error. Shared by
+    the dry-run preview and the real publish so a dry run predicts the publish."""
+    body = mdx_body.render_body(report_text)
+    last_error: mdx.MdxValidationError | None = None
+    for _ in range(MDX_MAX_ATTEMPTS):
+        front = mdx.repair_frontmatter(
+            mdx.strip_fences(mdx.generate_frontmatter(report_text, config, date_iso)),
+            report_text,
+            fallback_title=fallback_title,
+        )
+        try:
+            return mdx.validate(front + "\n\n" + body, date_iso, report_text)
+        except mdx.MdxValidationError as e:
+            last_error = e
+    raise last_error
+
+
 def _publish_mdx(
-    report_text: str, config: Config, now: datetime
+    report_text: str, config: Config, now: datetime, fallback_title: str | None = None
 ) -> tuple[str | None, str | None]:
     """Generate, validate, and push the MDX digest for a just-posted report.
     Returns (filename, None) on success, (None, error) on failure, and
@@ -443,13 +474,8 @@ def _publish_mdx(
     if not config.mdx.get("enabled"):
         return None, None
     try:
-        date_iso = mdx.date_iso_for(now)
-        front = mdx.repair_frontmatter(
-            mdx.strip_fences(mdx.generate_frontmatter(report_text, config, date_iso)),
-            report_text,
-        )
-        content = mdx.validate(
-            front + "\n\n" + mdx_body.render_body(report_text), date_iso, report_text
+        content = _build_mdx_content(
+            report_text, config, mdx.date_iso_for(now), fallback_title
         )
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()

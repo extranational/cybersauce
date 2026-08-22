@@ -169,11 +169,16 @@ def _fit_title(title: str) -> str:
     return cut
 
 
-def repair_frontmatter(text: str, source_report: str = "") -> str:
+def repair_frontmatter(
+    text: str, source_report: str = "", fallback_title: str | None = None
+) -> str:
     r"""Deterministic fixes for LLM frontmatter slips that validate() would
     reject: an over-long title is cut at a word boundary; a
     generic/timestamped title is replaced with top_stories[0]'s title, or the
-    highest-impact headline from source_report when top_stories is unusable.
+    highest-impact headline from source_report when top_stories is unusable, or
+    the caller-supplied fallback_title as a last resort. That last tier exists
+    for a CVE-roundup-only digest: it has no story block to borrow a headline
+    from, so the worker passes the top CVE's headline (cve.top_headline) here.
     Body escaping now lives in mdx_body.render_body, so this touches only the
     frontmatter title line."""
     def fit(match: re.Match) -> str:
@@ -183,9 +188,7 @@ def repair_frontmatter(text: str, source_report: str = "") -> str:
             if top_story:
                 title = top_story.group(1)
             else:
-                fallback = _best_report_headline(source_report)
-                if fallback:
-                    title = fallback
+                title = _best_report_headline(source_report) or fallback_title or title
         return f"{match.group(1)}{_fit_title(title)}{match.group(3)}"
 
     return _TITLE_LINE_RE.sub(fit, text, count=1)
