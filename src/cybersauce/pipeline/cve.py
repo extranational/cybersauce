@@ -247,6 +247,19 @@ def apply_floor(rows: list, results, cvss_map: dict[str, CveInfo],
     return verdict
 
 
+def top_headline(entries: list[CveInfo]) -> str | None:
+    """Best single headline for a CVE-only digest's MDX title: the highest-CVSS
+    entry's short description, else its vendor/product, else the bare CVE id.
+    Last-resort title fallback when a roundup-only report has no story block to
+    borrow a headline from (mdx.repair_frontmatter). Computed from the entries
+    before build_roundup's high-volume rollup collapses them, so it works even
+    when the rendered roundup is a per-vendor summary."""
+    if not entries:
+        return None
+    top = max(entries, key=lambda e: e.cvss if e.cvss is not None else -1)
+    return top.title or f"{top.vendor} {top.product}".strip() or top.cve_id
+
+
 def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
     if not entries:
         return ""

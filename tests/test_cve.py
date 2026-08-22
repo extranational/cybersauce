@@ -82,6 +82,33 @@ def test_roundup_high_volume_rolls_up_by_vendor():
     assert text == "*Ivanti*: 16 CVEs (worst 6.5, 1 in KEV)"
 
 
+def test_top_headline_prefers_highest_cvss_entry_title():
+    entries = [
+        cve.CveInfo("CVE-2026-1111", 7.5, "Ivanti", "EPMM", title="Auth bypass"),
+        cve.CveInfo("CVE-2026-2222", 9.8, "Acme", "VPN", title="Unauth RCE"),
+    ]
+    assert cve.top_headline(entries) == "Unauth RCE"
+
+
+def test_top_headline_falls_back_to_vendor_product_then_id():
+    assert cve.top_headline(
+        [cve.CveInfo("CVE-2026-3333", 8.0, "Acme", "VPN", title="")]) == "Acme VPN"
+    assert cve.top_headline(
+        [cve.CveInfo("CVE-2026-4444", 8.0, "", "", title="")]) == "CVE-2026-4444"
+
+
+def test_top_headline_ranks_unscored_below_scored():
+    entries = [
+        cve.CveInfo("CVE-2026-5555", None, "", "", title="Unscored"),
+        cve.CveInfo("CVE-2026-6666", 6.0, "", "", title="Scored"),
+    ]
+    assert cve.top_headline(entries) == "Scored"
+
+
+def test_top_headline_none_for_no_entries():
+    assert cve.top_headline([]) is None
+
+
 def test_roundup_sanitizes_untrusted_text_and_links():
     entries = [
         cve.CveInfo("CVE-2026-3333", 5.0, "Evil & Co", "Pwn <!channel>",

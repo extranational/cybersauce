@@ -266,6 +266,84 @@ def test_mdx_skipped_on_slack_failure(conn, monkeypatch):
     assert code == report.EXIT_SLACK
 
 
+def test_mdx_retries_frontmatter_once_on_validation_failure(conn, monkeypatch):
+    # A malformed frontmatter (e.g. a dropped closing delimiter) is usually a
+    # transient LLM slip; re-sampling clears it. Slack already posted, so the
+    # site must still get the digest.
+    seed(conn)
+    patch_llm(monkeypatch, REPORT)
+    patch_slack_ok(monkeypatch)
+    calls = []
+
+    def flaky(text, config, date_iso):
+        calls.append(1)
+        if len(calls) == 1:
+            return '---\ntitle: "x"\n'  # missing closing delimiter
+        return make_frontmatter(date_iso)
+
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", flaky)
+    monkeypatch.setattr(report.mdx_body, "render_body",
+                        lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- Patch now.")
+    monkeypatch.setattr(
+        report.publish, "publish",
+        lambda content, filename, site_repo, ts: site_repo / filename,
+    )
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == 0
+    assert len(calls) == 2
+    assert store.latest_run(conn, "report")["mdx_error"] is None
+
+
+def test_mdx_gives_up_after_one_retry_on_persistent_failure(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, REPORT)
+    patch_slack_ok(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        report.mdx, "generate_frontmatter",
+        lambda text, config, date_iso: calls.append(1) or '---\ntitle: "x"\n',
+    )
+    monkeypatch.setattr(report.mdx_body, "render_body", lambda text: "## H\n\n- body")
+    code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
+    assert code == report.EXIT_MDX
+    assert len(calls) == 2  # one retry, then give up
+    assert "closing frontmatter delimiter" in store.latest_run(conn, "report")["mdx_error"]
+
+
+def test_cve_only_digest_titles_mdx_from_top_cve(pipeline_env, monkeypatch):
+    # The CVE-only failure mode: no story block, LLM emits a generic title, and
+    # the worker must recover it from the top CVE so the site still publishes.
+    conn, config, posted = pipeline_env
+    config.mdx = {"enabled": True, "site_repo": "../site"}
+    monkeypatch.setattr(cve_mod, "lookup", lambda *a, **k2: {})
+    k_cve = _add_vetted(conn, 1, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
+                        "https://nvd.nist.gov/vuln/detail/CVE-2026-1111")
+    _stub_triage(monkeypatch, {
+        k_cve: TriageResult(impact=5, cluster="kev-cve", kind="cve",
+                            cve_ids=["CVE-2026-1111"]),
+    })
+    monkeypatch.setattr(
+        report.mdx, "generate_frontmatter",
+        lambda text, config_, date_iso: (
+            "---\n"
+            'title: "CyberSauce Intel — now"\n'
+            'excerpt: "A quiet CVE roundup."\n'
+            f'date: "{date_iso}"\n'
+            'top_category: "Vulnerabilities & CVEs"\n'
+            "---"
+        ),
+    )
+    monkeypatch.setattr(report.mdx_body, "render_body",
+                        lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- A CVE roundup.")
+    published = {}
+    monkeypatch.setattr(
+        report.publish, "publish",
+        lambda content, filename, site_repo, ts: published.setdefault("content", content),
+    )
+    assert report.run([], config, conn) == 0
+    assert 'title: "Auth bypass"' in published["content"]
+
+
 def test_dry_run_prints_mdx_without_publishing(conn, monkeypatch, capsys):
     seed(conn)
     patch_llm(monkeypatch, REPORT)
