@@ -249,8 +249,7 @@ def _run_locked(
     ]
     cve_roundup = cve.build_roundup(roundup_entries)
     # A CVE-roundup-only digest has no story block for the MDX title to borrow;
-    # the top CVE's headline is the deterministic fallback. Computed from the
-    # entries before build_roundup's high-volume rollup collapses them.
+    # the top CVE's headline is the deterministic fallback.
     top_cve_headline = cve.top_headline(roundup_entries)
     # Mid-tier CVE clusters never render as story blocks (they only ever show
     # up in the code-built roundup above), so `renderable` excludes them

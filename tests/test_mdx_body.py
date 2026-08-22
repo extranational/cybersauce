@@ -160,7 +160,7 @@ def test_long_roundup_renders_every_cve_no_truncation():
         )
         for n in range(16)
     ]
-    roundup = cve.build_roundup(entries, rollup_threshold=100)  # no rollup
+    roundup = cve.build_roundup(entries)  # every CVE listed, no rollup
     report = "🔓 *CVEs & KEV*\n" + roundup
     out = mdx_body.render_body(report)
     for n in range(16):

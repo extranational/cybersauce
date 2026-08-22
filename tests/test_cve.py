@@ -75,11 +75,15 @@ def test_roundup_normal_volume():
     assert lines[1] == "`CVE-2026-2222` — CVSS —"
 
 
-def test_roundup_high_volume_rolls_up_by_vendor():
+def test_roundup_lists_every_cve_even_at_high_volume():
+    # No rollup: a large batch is listed in full, sorted by CVSS descending,
+    # so the worst CVEs are never hidden behind a "N CVEs (worst X)" summary.
     entries = [cve.CveInfo(f"CVE-2026-{i:04d}", 5.0 + i / 10, "Ivanti", "EPMM") for i in range(16)]
-    entries[0].kev = True
-    text = cve.build_roundup(entries, rollup_threshold=15)
-    assert text == "*Ivanti*: 16 CVEs (worst 6.5, 1 in KEV)"
+    entries[0].kev = True  # CVE-2026-0000, the lowest-scored (5.0), is in KEV
+    lines = cve.build_roundup(entries).split("\n")
+    assert len(lines) == 16                                  # every CVE listed
+    assert lines[0] == "`CVE-2026-0015` — Ivanti EPMM — CVSS 6.5"   # highest first
+    assert lines[-1] == "`CVE-2026-0000` — Ivanti EPMM — CVSS 5.0 [KEV]"  # lowest last, KEV kept
 
 
 def test_top_headline_prefers_highest_cvss_entry_title():
