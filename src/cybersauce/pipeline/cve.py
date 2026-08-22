@@ -251,35 +251,22 @@ def top_headline(entries: list[CveInfo]) -> str | None:
     """Best single headline for a CVE-only digest's MDX title: the highest-CVSS
     entry's short description, else its vendor/product, else the bare CVE id.
     Last-resort title fallback when a roundup-only report has no story block to
-    borrow a headline from (mdx.repair_frontmatter). Computed from the entries
-    before build_roundup's high-volume rollup collapses them, so it works even
-    when the rendered roundup is a per-vendor summary."""
+    borrow a headline from (mdx.repair_frontmatter)."""
     if not entries:
         return None
     top = max(entries, key=lambda e: e.cvss if e.cvss is not None else -1)
     return top.title or f"{top.vendor} {top.product}".strip() or top.cve_id
 
 
-def build_roundup(entries: list[CveInfo], rollup_threshold: int = 15) -> str:
+def build_roundup(entries: list[CveInfo]) -> str:
+    """One line per CVE, sorted by CVSS descending. Every qualifying CVE is
+    listed in full — a large batch is never collapsed into a per-vendor count,
+    which hid the ids and links (and, when NVD had no vendor, every CVE under a
+    single "Other: N" line). Slack delivery chunks a long section across
+    messages, so length is not a reason to summarise."""
     if not entries:
         return ""
     entries = sorted(entries, key=lambda e: -(e.cvss if e.cvss is not None else -1))
-    if len(entries) > rollup_threshold:
-        by_vendor: dict[str, list[CveInfo]] = {}
-        for e in entries:
-            by_vendor.setdefault(e.vendor or "Other", []).append(e)
-        lines = []
-        for vendor, group in sorted(
-            by_vendor.items(),
-            key=lambda kv: -max((e.cvss if e.cvss is not None else -1) for e in kv[1]),
-        ):
-            worst = max((e.cvss for e in group if e.cvss is not None), default=None)
-            kev_count = sum(1 for e in group if e.kev)
-            detail = f"worst {worst}" if worst is not None else "no scores"
-            if kev_count:
-                detail += f", {kev_count} in KEV"
-            lines.append(f"*{escape_mrkdwn(vendor)}*: {len(group)} CVEs ({detail})")
-        return "\n".join(lines)
     lines = []
     for e in entries:
         # e.link/title/vendor/product are feed-derived (untrusted): links get

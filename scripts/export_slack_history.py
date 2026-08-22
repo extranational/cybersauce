@@ -223,12 +223,16 @@ def group_reports(messages: list[dict]) -> list[Report]:
             current.chunks.append(CONTINUATION_RE.sub("", text, count=1))
         else:
             current = None  # any unrelated message breaks an open report
-    # Drop no-content reports ("No new intelligence...", NO_RELEVANT_ITEMS):
-    # every real report contains at least one link.
+    # Drop no-content reports ("No new intelligence...", NO_RELEVANT_ITEMS): a
+    # real report has at least one link OR a CVE id. The id check keeps a
+    # CVE-only digest whose CVEs happened to have no links (code-form ids),
+    # while still dropping the legacy collapsed "Other: N CVEs" rollup, which
+    # has neither and cannot be reconstructed anyway.
     return [
         r
         for r in reports
-        if "NO_RELEVANT_ITEMS" not in r.text and "<http" in r.text
+        if "NO_RELEVANT_ITEMS" not in r.text
+        and ("<http" in r.text or CVE_ID_RE.search(r.text))
     ]
 
 
@@ -252,6 +256,19 @@ STORY_ITEM_RE = re.compile(
 )
 SOURCE_URL_RE = re.compile(r"📄\s+\[[^\]]+\]\((?P<url>https?://[^)]+)\)")
 COVERAGE_URL_RE = re.compile(r"📎\s+\[[^\]]+\]\((?P<url>https?://[^)]+)\)")
+# A converted CVE roundup line (cve.build_roundup): "<id> — [Vendor Product — ]
+# CVSS x[ — title][ [KEV]]", where <id> is either a link "[CVE-…](url)" or, when
+# the CVE had no link, code form "`CVE-…`". These are the only items in a
+# CVE-only digest, which has no ranked story block.
+ROUNDUP_ITEM_RE = re.compile(
+    r"^(?:\[(?P<lid>CVE-\d{4}-\d+)\]\((?P<url>https?://[^)]+)\)|`(?P<cid>CVE-\d{4}-\d+)`)"
+    r"\s+—\s+(?P<rest>.+)$"
+)
+ROUNDUP_CVSS_RE = re.compile(r"^CVSS\s+(\d+(?:\.\d+)?)$")
+# Any CVE id anywhere: a digest carrying one is reconstructable even with no
+# links; one with neither an id nor a link (an empty report, or the legacy
+# collapsed "Other: N CVEs" rollup) is not, and is dropped.
+CVE_ID_RE = re.compile(r"CVE-\d{4}-\d+")
 
 
 def unescape_entities(text: str) -> str:
@@ -345,16 +362,41 @@ def section_name_from_heading(line: str) -> str | None:
     return None
 
 
+def parse_roundup_rest(rest: str) -> tuple[float | None, str]:
+    """From a roundup line's tail (``Vendor Product — CVSS 9.9 — Title [KEV]``)
+    return ``(cvss, headline)``. The headline prefers the post-CVSS title
+    segment, then the pre-CVSS vendor/product — the same precedence as
+    cybersauce.pipeline.cve.top_headline."""
+    before: list[str] = []
+    after: list[str] = []
+    score: float | None = None
+    seen_cvss = False
+    for seg in (s.strip() for s in rest.split(" — ")):
+        m = ROUNDUP_CVSS_RE.match(seg)
+        if m:
+            score, seen_cvss = float(m.group(1)), True
+        elif seg.startswith("CVSS"):  # "CVSS —" (unscored)
+            seen_cvss = True
+        elif not seen_cvss:
+            before.append(seg)
+        else:
+            after.append(seg)
+    headline = " ".join(after) or " ".join(before)
+    return score, re.sub(r"\s*\[KEV\]\s*$", "", headline).strip()
+
+
 def parse_items(body: str) -> list[dict]:
     """Extract top-story candidates from a converted report body.
 
     Current reports use ranked story blocks such as
     ``⚠️ 6 | **Headline**``.  Rank those by their embedded impact score,
     retaining document order for ties, and associate each story with the
-    category represented by its section h2.  Old ``- [Title](url)`` reports
-    remain supported as a fallback.
+    category represented by its section h2.  A CVE-only digest has no story
+    block; its roundup lines are ranked by CVSS instead.  Old
+    ``- [Title](url)`` reports remain supported as a final fallback.
     """
     scored_items: list[dict] = []
+    cve_items: list[dict] = []
     legacy_items: list[dict] = []
     current: dict | None = None
     current_section: str | None = None
@@ -362,6 +404,20 @@ def parse_items(body: str) -> list[dict]:
         if line.startswith("## "):
             current_section = section_name_from_heading(line)
             current = None
+            continue
+        roundup_match = ROUNDUP_ITEM_RE.match(line)
+        if roundup_match:
+            cvss, headline = parse_roundup_rest(roundup_match.group("rest"))
+            cve_id = roundup_match.group("lid") or roundup_match.group("cid")
+            cve_items.append({
+                "title": headline or cve_id,
+                "url": roundup_match.group("url") or "",
+                "summary": "",
+                "category": CATEGORY_MAP.get(current_section or "", FALLBACK_CATEGORY),
+                "cvss": cvss,
+                "order": len(cve_items),
+            })
+            current = None  # roundup lines are self-contained
             continue
         story_match = STORY_ITEM_RE.match(line)
         if story_match:
@@ -406,17 +462,26 @@ def parse_items(body: str) -> list[dict]:
             ):
                 current["summary"] = line.strip()
 
-    if not scored_items:
-        return legacy_items
-
-    scored_items.sort(key=lambda item: (-item["impact"], item["order"]))
-    for item in scored_items:
-        source_url = item.pop("source_url")
-        coverage_url = item.pop("coverage_url")
-        item["url"] = source_url or coverage_url
-        item.pop("impact")
-        item.pop("order")
-    return scored_items
+    # Priority: ranked story blocks, else the CVE roundup (CVE-only digest),
+    # else legacy "- [Title](url)" items.
+    if scored_items:
+        scored_items.sort(key=lambda item: (-item["impact"], item["order"]))
+        for item in scored_items:
+            source_url = item.pop("source_url")
+            coverage_url = item.pop("coverage_url")
+            item["url"] = source_url or coverage_url
+            item.pop("impact")
+            item.pop("order")
+        return scored_items
+    if cve_items:
+        cve_items.sort(
+            key=lambda it: (-(it["cvss"] if it["cvss"] is not None else -1), it["order"])
+        )
+        for it in cve_items:
+            it.pop("cvss")
+            it.pop("order")
+        return cve_items
+    return legacy_items
 
 
 def yaml_quote(s: str) -> str:

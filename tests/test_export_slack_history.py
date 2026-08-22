@@ -110,3 +110,97 @@ Legacy summary.
             "category": "Active Exploits & Incidents",
         }
     ]
+
+
+# --- CVE-only digests: no story block, so the title and top_stories come from
+# the bare CVE roundup lines, ranked by CVSS. ---------------------------------
+
+def _msg(text, ts="1755000000.000000"):
+    return {"ts": ts, "text": text}
+
+
+# Header, monitoring line, one section, bare roundup lines (no bullet). '&'
+# arrives Slack-escaped as '&amp;'.
+CVE_ONLY = (
+    ":closed_lock_with_key: *CyberSauce Intel — August 22, 2026 — 2:22 AM PDT*\n"
+    "_Monitoring 76 sources_\n"
+    "\n"
+    ":unlock: *CVEs &amp; KEV*\n"
+    "<https://nvd.nist.gov/vuln/detail/CVE-2026-62283|CVE-2026-62283> — CVSS 9.9 — "
+    "Nezha Monitoring Critical Session Hijacking &amp; RCE\n"
+    "<https://nvd.nist.gov/vuln/detail/CVE-2026-12710|CVE-2026-12710> — CVSS 9.3 — "
+    "Missing Authorization in Application Integration\n"
+)
+
+
+def test_cve_only_digest_titles_from_highest_cvss():
+    [report] = exporter.group_reports([_msg(CVE_ONLY)])
+    _filename, content = exporter.render_mdx(report)
+    frontmatter = _frontmatter(content)
+    assert frontmatter["title"] == "Nezha Monitoring Critical Session Hijacking & RCE"
+    assert frontmatter["top_category"] == "Vulnerabilities & CVEs"
+    assert "CyberSauce Digest —" not in content  # never the generic date fallback
+
+
+def test_cve_only_digest_top_stories_ranked_by_cvss():
+    [report] = exporter.group_reports([_msg(CVE_ONLY)])
+    _filename, content = exporter.render_mdx(report)
+    frontmatter = _frontmatter(content)
+    assert [s["title"] for s in frontmatter["top_stories"]] == [
+        "Nezha Monitoring Critical Session Hijacking & RCE",
+        "Missing Authorization in Application Integration",
+    ]
+    assert frontmatter["top_stories"][0]["url"] == (
+        "https://nvd.nist.gov/vuln/detail/CVE-2026-62283"
+    )
+
+
+def test_linkless_but_listable_cve_digest_is_kept():
+    # A roundup CVE with no link renders in code form (`CVE-…`); the digest is
+    # still reconstructable because the ids and scores are present.
+    text = (
+        ":closed_lock_with_key: *CyberSauce Intel — August 22, 2026 — 3 AM*\n"
+        "_Monitoring 76 sources_\n"
+        "\n"
+        ":unlock: *CVEs &amp; KEV*\n"
+        "`CVE-2026-9999` — CVSS 8.0 — Unauthenticated file read\n"
+    )
+    kept = exporter.group_reports([_msg(text)])
+    assert len(kept) == 1
+    _filename, content = exporter.render_mdx(kept[0])
+    assert _frontmatter(content)["title"] == "Unauthenticated file read"
+
+
+def test_collapsed_rollup_digest_without_ids_is_dropped():
+    # The legacy failure: >15 CVEs collapsed to a per-vendor count with no ids
+    # and no links. Nothing to reconstruct — must not emit a junk file.
+    text = (
+        ":closed_lock_with_key: *CyberSauce Intel — August 22, 2026 — 6 AM*\n"
+        "_Monitoring 76 sources_\n"
+        "\n"
+        ":unlock: *CVEs &amp; KEV*\n"
+        "*Other*: 16 CVEs (worst 9.3)\n"
+    )
+    assert exporter.group_reports([_msg(text)]) == []
+
+
+def test_story_digest_still_titles_from_story_block():
+    # Regression: a digest with a ranked story block is unchanged by the CVE
+    # path — the title comes from the story, not a CVE.
+    text = (
+        ":closed_lock_with_key: *CyberSauce Intel — August 22, 2026 — 9 AM*\n"
+        "_Monitoring 76 sources_\n"
+        "\n"
+        ":rotating_light: *ACTIVE EXPLOITATION*\n"
+        ":fire: 9 | *Critical RCE in WidgetServer under active exploitation*\n"
+        "A widely-deployed server is being exploited.\n"
+        ":page_facing_up: <https://vendor.example.com/advisory|Source: vendor>\n"
+        "\n"
+        ":unlock: *CVEs &amp; KEV*\n"
+        "<https://nvd.nist.gov/vuln/detail/CVE-2026-0001|CVE-2026-0001> — CVSS 7.1 — Minor issue\n"
+    )
+    [report] = exporter.group_reports([_msg(text)])
+    _filename, content = exporter.render_mdx(report)
+    assert _frontmatter(content)["title"] == (
+        "Critical RCE in WidgetServer under active exploitation"
+    )
