@@ -346,6 +346,55 @@ def _build_cve_stage(
     )
 
 
+def _render_report(
+    verdict, block_candidates: list, enrichments: dict,
+    backfills: list[tuple[str, str, str]], cve_roundup: str,
+    sources: list[Source], config: Config, now: datetime,
+) -> str:
+    """Render story blocks and one-liners, assemble via the LLM, and
+    re-sanitize. sanitize_links is the last deterministic gate: the blocks
+    were escaped at render time, but the assembly LLM sits between render and
+    Slack, so every link token in its output is re-verified before the report
+    reaches Slack or feeds the MDX digest. Raises on config/LLM failure; the
+    caller maps exceptions to exit codes."""
+    from cybersauce.pipeline import render
+
+    enriched_labels = set(enrichments)
+    story_blocks = [
+        render.section_tag(c.kind, False) + "\n"
+        + render.story_block(c, enrichments.get(c.label))
+        for c in block_candidates
+        if c.label in enriched_labels or c in verdict.breaking
+    ]
+    one_liners = [
+        render.section_tag(c.kind, c.low_coverage) + " " + render.one_liner(c)
+        for c in verdict.midtier
+        if c.label not in enriched_labels and c.kind != "cve"
+    ]
+    one_liners += [
+        render.section_tag("advisory", False) + " " + line
+        for line in (render.source_backfill_line(h, u) for _, h, u in backfills)
+        if line
+    ]
+    enabled_count = sum(
+        1 for s in sources
+        if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
+    )
+    context = build_assembly_context(
+        story_blocks, one_liners, cve_roundup,
+        format_timestamp(now, config.timezone), str(enabled_count),
+    )
+    prompt = build_envelope(
+        load_template(config.root), context,
+        untrusted={"story_blocks", "roundup_lines", "cve_roundup"},
+    )
+    return render.sanitize_links(
+        render.strip_placeholder_sections(
+            render.strip_section_tags(clean_report(synthesize(prompt, config)))
+        )
+    )
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -367,7 +416,7 @@ def _run_locked(
     conn: sqlite3.Connection,
     dry_run: bool = False,
 ) -> int:
-    from cybersauce.pipeline import cve, enrich, policy, render, stories, triage
+    from cybersauce.pipeline import enrich, policy, stories, triage
 
     now = datetime.now(timezone.utc)
     cve_expired_unscored = store.count_expiring_cve(
@@ -475,45 +524,10 @@ def _run_locked(
         backfills.extend(recovered_backfills)
 
     # -- render + assemble --------------------------------------------------
-    enriched_labels = set(enrichments)
-    story_blocks = [
-        render.section_tag(c.kind, False) + "\n" + render.story_block(c, enrichments.get(c.label))
-        for c in block_candidates
-        if c.label in enriched_labels or c in verdict.breaking
-    ]
-    one_liners = [
-        render.section_tag(c.kind, c.low_coverage) + " " + render.one_liner(c)
-        for c in verdict.midtier
-        if c.label not in enriched_labels and c.kind != "cve"
-    ]
-    one_liners += [
-        render.section_tag("advisory", False) + " " + line
-        for line in (render.source_backfill_line(h, u) for _, h, u in backfills)
-        if line
-    ]
-
-    enabled_count = sum(
-        1 for s in sources
-        if s.enabled and not (s.type == "nitter" and not config.nitter_enabled)
-    )
-    context = build_assembly_context(
-        story_blocks, one_liners, cve_roundup,
-        format_timestamp(now, config.timezone), str(enabled_count),
-    )
-    prompt = build_envelope(
-        load_template(config.root), context,
-        untrusted={"story_blocks", "roundup_lines", "cve_roundup"},
-    )
     try:
-        # sanitize_links is the last deterministic gate: the blocks were
-        # escaped at render time, but the assembly LLM sits between render
-        # and Slack, so re-verify every link token in its output before the
-        # report reaches Slack or feeds the MDX digest.
-        report = render.sanitize_links(
-            render.strip_placeholder_sections(
-                render.strip_section_tags(clean_report(synthesize(prompt, config)))
-            )
-        )
+        report = _render_report(
+            verdict, block_candidates, enrichments, backfills, cve_roundup,
+            sources, config, now)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return EXIT_CONFIG
