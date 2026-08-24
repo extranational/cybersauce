@@ -25,32 +25,40 @@ PAGE_CHARS = 8000
 MAX_LINKS_PER_PAGE = 60
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
-# Per-run tally of hosts that refused a fetch. Some outlets block automated
-# requests outright (darkreading.com returns 403); those stories publish with
-# coverage only, and this keeps the miss visible instead of silent.
-FETCH_FAILURES: dict[str, int] = {}
+@dataclass
+class EnrichTelemetry:
+    """Per-run enrichment telemetry, owned by the caller. The report worker
+    creates one per run, threads it through enrichment, and persists it —
+    replacing the old FETCH_FAILURES / SCREEN_DROPS module globals and their
+    implicit clear/append/drain ordering contract.
 
-# Pages and search results the screen rejected. Same telemetry pattern as
-# FETCH_FAILURES: a drop must never be silent. workers/report.py persists
-# these as screen_verdicts rows and surfaces the count in the run summary.
-SCREEN_DROPS: list[dict] = []
+    fetch_failures: hosts that refused a fetch (darkreading.com 403s bots);
+    those stories publish with coverage only, and the tally keeps the miss
+    visible instead of silent. screen_drops: pages and search results the
+    screen rejected — a drop must never be silent; workers/report.py persists
+    these as screen_verdicts rows and surfaces the count in the run summary.
+    """
+    fetch_failures: dict[str, int] = field(default_factory=dict)
+    screen_drops: list[dict] = field(default_factory=list)
 
+    def record_fetch_failure(self, host: str) -> None:
+        self.fetch_failures[host] = self.fetch_failures.get(host, 0) + 1
 
-def _record_drop(
-    url: str, kind: str, score: float, signals: list, error: str | None = None,
-    extra: dict | None = None,
-) -> None:
-    entry = {
-        "url": url,
-        "kind": kind,
-        "score": score,
-        "signals": [s.as_dict() for s in signals],
-    }
-    if error is not None:
-        entry["error"] = error
-    if extra:
-        entry.update(extra)
-    SCREEN_DROPS.append(entry)
+    def record_drop(
+        self, url: str, kind: str, score: float, signals: list,
+        error: str | None = None, extra: dict | None = None,
+    ) -> None:
+        entry = {
+            "url": url,
+            "kind": kind,
+            "score": score,
+            "signals": [s.as_dict() for s in signals],
+        }
+        if error is not None:
+            entry["error"] = error
+        if extra:
+            entry.update(extra)
+        self.screen_drops.append(entry)
 
 
 def extract_urls(text: str) -> list[str]:
@@ -201,7 +209,10 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
     return text, links
 
 
-def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | None:
+def fetch_readable(
+    url: str, client: httpx.Client, config: Config,
+    telemetry: EnrichTelemetry | None = None,
+) -> Page | None:
     """Fetched pages are transient (never stored as items) but still pass the
     full screen — soft-signal policy and SafePrompt included. A quarantine
     verdict discards the page entirely, links included. Pages fail CLOSED on
@@ -210,13 +221,14 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
     tolerate a SafePrompt outage by screening on heuristics — the distinction
     that remains is the outage case, where a page is dropped but a stored row
     is not, so a hosted-API blip can't silence the whole feed."""
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     try:
         resp = client.get(url, timeout=10)
         resp.raise_for_status()
     except Exception:
         host = sourcing.registrable(url)
         if host:
-            FETCH_FAILURES[host] = FETCH_FAILURES.get(host, 0) + 1
+            telemetry.record_fetch_failure(host)
         return None
     if "html" not in resp.headers.get("content-type", "html"):
         return None
@@ -229,7 +241,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
             {"url": url, "summary": text}, config, kind="enrichment_page"
         )
         if verdict == screen.QUARANTINED:
-            _record_drop(url, "enrichment_page", score, signals)
+            telemetry.record_drop(url, "enrichment_page", score, signals)
             return None
         errors = [m for m in engine_meta if "error" in m]
         if errors:
@@ -237,7 +249,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
             # catches its own exceptions) gets the same fail-CLOSED treatment
             # as one that crashes: the vetted verdict above came from a
             # degraded roster, and a transient page is discardable.
-            _record_drop(
+            telemetry.record_drop(
                 url, "enrichment_page_error", score, signals,
                 error="; ".join(f"{m['engine']}: {m['error']}" for m in errors),
             )
@@ -246,7 +258,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
         # Fail CLOSED on a crash, same as stored rows now do — but here the
         # whole page is dropped, where a stored row would just be quarantined.
         # Record it anyway — an engine outage must not be invisible.
-        _record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
+        telemetry.record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
         return None  # screener crash: fail CLOSED for transient pages
     return Page(text=text, links=links, published=_extract_published(resp.text, url))
 
@@ -281,10 +293,12 @@ def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> 
 
 
 def screened_results(
-    results: list[websearch.SearchResult], config: Config
+    results: list[websearch.SearchResult], config: Config,
+    telemetry: EnrichTelemetry | None = None,
 ) -> list[websearch.SearchResult]:
     """Search snippets reach the prompt at enrich.py's material assembly, so
     they get the same screen as fetched pages."""
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     kept = []
     for result in results:
         try:
@@ -296,16 +310,16 @@ def screened_results(
         except Exception as e:  # noqa: BLE001 — a transient result is discardable
             # Fail closed, as for pages. Record it anyway — an engine outage
             # must not be invisible.
-            _record_drop(result.url, "search_result_error", 0.0, [], error=str(e)[:300])
+            telemetry.record_drop(result.url, "search_result_error", 0.0, [], error=str(e)[:300])
             continue  # fail closed, as for pages
         if verdict == screen.QUARANTINED:
-            _record_drop(result.url, "search_result", score, signals)
+            telemetry.record_drop(result.url, "search_result", score, signals)
             continue
         errors = [m for m in engine_meta if "error" in m]
         if errors:
             # Engine-reported outage: fail closed, same as a crash (see
             # fetch_readable) — a degraded-roster vet is not a vet.
-            _record_drop(
+            telemetry.record_drop(
                 result.url, "search_result_error", score, signals,
                 error="; ".join(f"{m['engine']}: {m['error']}" for m in errors),
             )
@@ -342,22 +356,24 @@ def _cluster_reference_date(cluster: Cluster) -> datetime | None:
 def _gate_recency(
     url: str | None, page_dates: dict[str, datetime], client: httpx.Client,
     config: Config, reference: datetime | None, max_age: int,
+    telemetry: EnrichTelemetry | None = None,
 ) -> str | None:
     """Drop a chosen URL whose page predates the cluster reference by more than
     max_age days. Fail-open: no resolvable date → keep the url unchanged."""
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     if url is None:
         return None
     date = page_dates.get(_normalize(url))
     if date is None:
         # Chosen URLs only, so ≤2 extra fetches per story. Reuses the screened
         # fetch so a quarantined page still can't feed us a date.
-        page = fetch_readable(url, client, config)
+        page = fetch_readable(url, client, config, telemetry)
         if page is not None:
             date = page.published
     if date is None:
         return url  # fail-open on a dateless source
     if reference is not None and date < reference - timedelta(days=max_age):
-        _record_drop(
+        telemetry.record_drop(
             url, "stale_source", 0.0, [],
             extra={"published": date.isoformat(), "reference": reference.isoformat()},
         )
@@ -368,7 +384,9 @@ def _gate_recency(
 def enrich_cluster(
     cluster: Cluster, config: Config, client: httpx.Client,
     published: set[str] | None = None,
+    telemetry: EnrichTelemetry | None = None,
 ) -> Enrichment | None:
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     try:
         query = cluster.label.replace("-", " ")
         if cluster.cve_ids:
@@ -377,7 +395,7 @@ def enrich_cluster(
             websearch.strip_paywalled(
                 websearch.search(query, client), config.paywalled_domains
             ),
-            config,
+            config, telemetry,
         )
         # A URL an earlier digest already linked is not a candidate. valid_url()
         # requires list membership, so dropping it here makes it unpickable.
@@ -397,7 +415,7 @@ def enrich_cluster(
         ]:
             if len(pages) >= max_fetches:
                 break
-            page = fetch_readable(url, client, config)
+            page = fetch_readable(url, client, config, telemetry)
             if page:
                 pages.append((url, page.text))
                 if page.published:
@@ -489,8 +507,10 @@ def enrich_cluster(
         # a fresh story doesn't re-publish old news under old links.
         reference = _cluster_reference_date(cluster)
         max_age = config.enrichment.max_source_age_days
-        original = _gate_recency(original, page_dates, client, config, reference, max_age)
-        coverage = _gate_recency(coverage, page_dates, client, config, reference, max_age)
+        original = _gate_recency(
+            original, page_dates, client, config, reference, max_age, telemetry)
+        coverage = _gate_recency(
+            coverage, page_dates, client, config, reference, max_age, telemetry)
 
         # Both pools are already paywall-filtered above; recording them is
         # free — discovery pays for no extra network calls.
@@ -518,10 +538,10 @@ def _section_key(cluster: Cluster) -> str:
 
 
 def enrich_clusters(
-    clusters: list[Cluster], config: Config, published: set[str] | None = None
+    clusters: list[Cluster], config: Config, published: set[str] | None = None,
+    telemetry: EnrichTelemetry | None = None,
 ) -> dict[str, Enrichment]:
-    FETCH_FAILURES.clear()
-    SCREEN_DROPS.clear()
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     if not config.enrichment.enabled:
         return {}
     per_section = config.enrichment.max_stories_per_section
@@ -539,7 +559,7 @@ def enrich_clusters(
             section = _section_key(cluster)
             if taken.get(section, 0) >= per_section:
                 continue
-            result = enrich_cluster(cluster, config, client, published)
+            result = enrich_cluster(cluster, config, client, published, telemetry=telemetry)
             if result is not None:
                 out[cluster.label] = result
                 taken[section] = taken.get(section, 0) + 1

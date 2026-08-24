@@ -33,19 +33,15 @@ EXIT_SLACK = 3
 EXIT_MDX = 4  # Slack already posted; items marked reported, digest not on the site
 
 
-def record_enrichment_drops(conn: sqlite3.Connection) -> int:
-    """Persist enrichment screen drops as verdict rows. Enrichment has no
-    connection of its own, so it accumulates drops in a module list (the same
-    pattern as FETCH_FAILURES) and the worker writes them here.
+def record_enrichment_drops(conn: sqlite3.Connection, telemetry) -> int:
+    """Persist enrichment screen drops as verdict rows.
 
     A crashed screener records an "error" key alongside the usual four
     (screen/__init__.py's _scan_row does the same: {"engine": name, "error":
     err}). Folding it into the engines metadata here keeps that one existing
     convention instead of inventing a second shape for the same fact.
     """
-    from cybersauce.pipeline import enrich
-
-    for drop in enrich.SCREEN_DROPS:
+    for drop in telemetry.screen_drops:
         engine_meta = {"engine": "screen_text", "kind": drop["kind"]}
         if "error" in drop:
             engine_meta["error"] = drop["error"]
@@ -58,7 +54,7 @@ def record_enrichment_drops(conn: sqlite3.Connection) -> int:
             drop["signals"],
             [engine_meta],
         )
-    return len(enrich.SCREEN_DROPS)
+    return len(telemetry.screen_drops)
 
 
 def _suppress_recovered(cluster, fp, enrichment, block_candidates, conn):
@@ -235,10 +231,12 @@ def _run_locked(
             })
         return EXIT_OK
 
+    telemetry = enrich.EnrichTelemetry()
     # -- enrichment (best-effort; top max_stories_per_section per section, by impact)
     published_urls = store.published_urls(conn)
     block_candidates = renderable
-    enrichments = enrich.enrich_clusters(block_candidates, config, published_urls)
+    enrichments = enrich.enrich_clusters(
+        block_candidates, config, published_urls, telemetry=telemetry)
 
     # -- post-enrichment re-coverage backstop (2-C) -------------------------
     # The pre-enrichment label match only had the drifted cluster slug to go on.
@@ -344,7 +342,8 @@ def _run_locked(
                 fp = matched.get(cluster.label)
                 if fp is None or store.story_has_source(conn, fp):
                     continue
-                found = enrich.enrich_cluster(cluster, config, client, published_urls)
+                found = enrich.enrich_cluster(
+                    cluster, config, client, published_urls, telemetry=telemetry)
                 if found is None or not found.original_source_url:
                     continue
                 backfills.append((fp, found.headline, found.original_source_url))
@@ -470,8 +469,8 @@ def _run_locked(
         "stories_without_source": sum(
             1 for e in enrichments.values() if not e.original_source_url),
         "source_backfills": len(backfills),
-        "fetch_failures": dict(enrich.FETCH_FAILURES),
-        "screen_drops": record_enrichment_drops(conn),
+        "fetch_failures": dict(telemetry.fetch_failures),
+        "screen_drops": record_enrichment_drops(conn, telemetry),
     }
     if config.mdx.get("enabled"):
         summary["mdx_file"] = mdx_file

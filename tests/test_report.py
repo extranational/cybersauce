@@ -37,7 +37,7 @@ def _default_pipeline(monkeypatch):
         },
     )
     monkeypatch.setattr(enrich_mod, "enrich_clusters",
-                        lambda clusters, config, published=None: {})
+                        lambda clusters, config, published=None, telemetry=None: {})
 
 
 def seed(conn, n=2):
@@ -152,7 +152,7 @@ def test_post_enrichment_backstop_suppresses_a_repost(conn, monkeypatch):
         }
 
     monkeypatch.setattr(triage_mod, "run_triage", fake_triage)
-    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config, published=None: {
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config, published=None, telemetry=None: {
         "ai-agent-unsupervised-internet-access": Enrichment(
             headline="OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
             tldr="", bullets=[], best_coverage_url="https://wired.com/story/openai-agents",
@@ -693,7 +693,7 @@ def test_midtier_cve_never_enriched_breaking_cve_not_in_roundup(pipeline_env, mo
     enriched_with = []
     monkeypatch.setattr(
         enrich_mod, "enrich_clusters",
-        lambda clusters, config_, published=None: enriched_with.extend(clusters) or {},
+        lambda clusters, config_, published=None, telemetry=None: enriched_with.extend(clusters) or {},
     )
     k_hot = _add_vetted(conn, 1, "KEV: CVE-2026-2222 — Acme VPN — RCE", "https://x.test/hot")
     k_mid = _add_vetted(conn, 2, "KEV: CVE-2026-1111 — Ivanti EPMM — Auth bypass",
@@ -729,7 +729,7 @@ def test_published_url_not_relinked_across_runs(pipeline_env, monkeypatch):
         ("https://www.securityweek.com/wp2shell-exploited/", "coverage")])
     captured = {}
 
-    def fake_enrich_clusters(clusters, cfg, published=None):
+    def fake_enrich_clusters(clusters, cfg, published=None, telemetry=None):
         captured["published"] = published
         return {}
 
@@ -753,7 +753,7 @@ def test_suppressed_outlet_backfills_missing_source(pipeline_env, monkeypatch):
     fp = stories_mod.fingerprint("wp2shell-wordpress-preauth-rce", [])
     store.record_story_links(conn, fp, [("https://outlet.test/a", "coverage")])
 
-    def fake_enrich_cluster(cluster, cfg, client, published=None):
+    def fake_enrich_cluster(cluster, cfg, client, published=None, telemetry=None):
         return enrich_mod.Enrichment(
             headline="WP2Shell exploited", tldr="t", bullets=[],
             best_coverage_url="https://other.test/b",
@@ -798,7 +798,7 @@ def test_no_backfill_when_story_already_has_source(pipeline_env, monkeypatch):
 def test_run_summary_counts_source_coverage(pipeline_env, monkeypatch):
     conn, config, posted = pipeline_env
 
-    def fake_enrich_clusters(clusters, cfg, published=None):
+    def fake_enrich_clusters(clusters, cfg, published=None, telemetry=None):
         return {c.label: enrich_mod.Enrichment(
             headline="h", tldr="t", bullets=[],
             best_coverage_url="https://outlet.test/a",
@@ -820,9 +820,9 @@ def test_run_summary_counts_source_coverage(pipeline_env, monkeypatch):
 def test_run_summary_counts_fetch_failures(pipeline_env, monkeypatch):
     conn, config, posted = pipeline_env
 
-    def fake_enrich_clusters(clusters, cfg, published=None):
-        enrich_mod.FETCH_FAILURES.clear()
-        enrich_mod.FETCH_FAILURES["darkreading.com"] = 2
+    def fake_enrich_clusters(clusters, cfg, published=None, telemetry=None):
+        telemetry.record_fetch_failure("darkreading.com")
+        telemetry.record_fetch_failure("darkreading.com")
         return {}
 
     monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
@@ -834,7 +834,7 @@ def test_run_summary_counts_fetch_failures(pipeline_env, monkeypatch):
 
 
 def test_fetch_readable_records_failure_host(tmp_path):
-    enrich_mod.FETCH_FAILURES.clear()
+    tel = enrich_mod.EnrichTelemetry()
     import httpx as _httpx
     client = _httpx.Client(transport=_httpx.MockTransport(
         lambda r: _httpx.Response(403)))
@@ -842,8 +842,8 @@ def test_fetch_readable_records_failure_host(tmp_path):
                  lookback_hours=6, timezone="UTC", nitter_enabled=False,
                  nitter_instances=[], screen={"enabled": False})
     assert enrich_mod.fetch_readable(
-        "https://www.darkreading.com/a/b", client, cfg) is None
-    assert enrich_mod.FETCH_FAILURES == {"darkreading.com": 1}
+        "https://www.darkreading.com/a/b", client, cfg, telemetry=tel) is None
+    assert tel.fetch_failures == {"darkreading.com": 1}
 
 
 def test_below_floor_cve_is_not_published_and_gets_a_disposition(pipeline_env, monkeypatch):
@@ -1115,14 +1115,11 @@ def test_sanitized_title_is_used_by_the_run_that_computes_it(pipeline_env, monke
 
 
 def test_run_summary_records_enrichment_screen_drops(conn):
-    """A dropped page must reach both the verdict log and the run summary.
-
-    test_report.py already imports enrich as enrich_mod; reuse that alias.
-    """
+    """A dropped page must reach both the verdict log and the run summary."""
     from cybersauce.workers import report
 
-    enrich_mod.SCREEN_DROPS.clear()
-    enrich_mod.SCREEN_DROPS.append(
+    tel = enrich_mod.EnrichTelemetry()
+    tel.screen_drops.append(
         {
             "url": "https://evil.example/a",
             "kind": "enrichment_page",
@@ -1131,7 +1128,7 @@ def test_run_summary_records_enrichment_screen_drops(conn):
                          "weight": 2.0, "excerpt": "ignore"}],
         }
     )
-    summary = report.record_enrichment_drops(conn)
+    summary = report.record_enrichment_drops(conn, tel)
     assert summary == 1
     row = store.screen_verdict_for(conn, "enrich_material", "https://evil.example/a")
     assert row is not None and row["verdict"] == "quarantined"
