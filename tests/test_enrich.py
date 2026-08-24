@@ -832,3 +832,19 @@ def test_enrich_telemetry_records_and_isolates():
     assert t1.screen_drops[0]["url"] == "https://evil.test/a"
     assert t1.screen_drops[0]["error"] == "boom"
     assert t2.fetch_failures == {} and t2.screen_drops == []
+
+
+def test_candidate_pool_admission_rules():
+    pool = enrich.CandidatePool(
+        paywalled_domains=["wsj.com"],
+        published={enrich._normalize("https://seen.test/old")},
+    )
+    assert pool.add("https://vendor.test/advisory") is True
+    assert pool.add("https://vendor.test/advisory") is False   # dedupe
+    assert pool.add("ftp://vendor.test/advisory") is False      # scheme
+    assert pool.add("javascript:alert(1)") is False             # scheme
+    assert pool.add("https://www.wsj.com/story") is False       # paywalled
+    assert pool.add("https://seen.test/old") is False           # already published
+    assert pool.urls == ["https://vendor.test/advisory"]
+    assert "https://vendor.test/advisory" in pool
+    assert "https://seen.test/old" not in pool

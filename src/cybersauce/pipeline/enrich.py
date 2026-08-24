@@ -275,6 +275,34 @@ class Sighting:
 
 
 @dataclass
+class CandidatePool:
+    """The only URLs the enrichment model may choose from. Admission enforces
+    the security invariants in one place: http(s) scheme (the same hard check
+    observations get, heuristics.py:121-128), not paywalled, and not a URL an
+    earlier digest already linked (published_urls). Order-preserving and
+    deduped, because the pool renders into the prompt as-is."""
+    paywalled_domains: list[str]
+    published: set[str]  # normalized per store._normalize_url
+    urls: list[str] = field(default_factory=list)
+
+    def admissible(self, url: str) -> bool:
+        return (
+            url.lower().startswith(("http://", "https://"))
+            and not websearch.is_paywalled(url, self.paywalled_domains)
+            and _normalize(url) not in self.published
+        )
+
+    def add(self, url: str) -> bool:
+        if url in self.urls or not self.admissible(url):
+            return False
+        self.urls.append(url)
+        return True
+
+    def __contains__(self, url: object) -> bool:
+        return url in self.urls
+
+
+@dataclass
 class Enrichment:
     headline: str
     tldr: str
