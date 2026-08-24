@@ -7,8 +7,10 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 from cybersauce import store
+from cybersauce.pipeline import sourcing
 from cybersauce.pipeline.triage import Cluster
 
 _NORM_RE = re.compile(r"[^a-z0-9]+")
@@ -137,6 +139,119 @@ def match_published(
     return best[2] if best else None
 
 
+# --- post-enrichment re-coverage backstop ---------------------------------
+# The pre-enrichment pass only has the generic cluster label to match on. Once
+# enrichment has run we hold two far richer signals the label lacked: the real
+# headline an outlet published, and the slug of the canonical URL the enrich LLM
+# chose. A month-old repost whose label drifted past the pre-enrichment matcher
+# is still the same story when its chosen canonical page is the same one — this
+# is the semantic backstop that catches it.
+
+# Registrable-TLD fragments and generic path segments that carry no story
+# identity — dropped so a URL slug reduces to its meaningful words.
+_SLUG_STOPWORDS = {
+    "com", "net", "org", "io", "co", "uk", "gov", "edu", "www",
+    "index", "blog", "news", "article", "articles", "post", "posts",
+    "story", "stories", "html", "htm", "php", "amp", "en",
+}
+
+
+def _host_tokens(url: str | None) -> set[str]:
+    if not url:
+        return set()
+    return label_tokens(sourcing.registrable(url)) - _SLUG_STOPWORDS
+
+
+def _path_tokens(url: str | None) -> set[str]:
+    if not url:
+        return set()
+    return label_tokens(urlparse(url).path) - _SLUG_STOPWORDS
+
+
+def match_enriched(
+    cluster: Cluster,
+    enrichment,
+    story_rows: list,
+    thresholds: Thresholds,
+    sightings_index: dict[str, str],
+) -> str | None:
+    """Fingerprint of a prior story this enriched cluster is re-coverage of, or
+    None — the post-enrichment backstop the pre-enrichment label match can't be.
+
+    Three signals, in precedence order:
+    1. the enriched headline, run through the same `match_published` machinery
+       the pre-enrichment pass uses (far more specific than the cluster label);
+    2. the host+slug tokens of the chosen canonical URLs, as a synthetic label,
+       through the same matcher — catches a repost pointing at the same primary;
+    3. a moderate slug overlap *corroborated* by a `discovery_sightings` host
+       hit. Neither half fires alone: a bare shared host (openai.com across
+       unrelated stories) is noise, and a lone incidental token is below the bar.
+    """
+    headline = getattr(enrichment, "headline", "") or ""
+    original = enrichment.original_source_url
+    coverage = enrichment.best_coverage_url
+
+    # Signal 1 — the real headline.
+    fp = match_published(
+        cluster.label, cluster.cve_ids, story_rows, thresholds, headline=headline)
+    if fp:
+        return fp
+
+    # Signal 2 — the chosen URLs' full slug (host + path) as a synthetic label.
+    slug = (_host_tokens(original) | _path_tokens(original)
+            | _host_tokens(coverage) | _path_tokens(coverage))
+    if slug:
+        fp = match_published(
+            " ".join(sorted(slug)), [], story_rows, thresholds, headline=headline)
+        if fp:
+            return fp
+
+    # Signal 3 — slug path overlap confirmed by a sighting of the chosen host.
+    path_tokens = _path_tokens(original) | _path_tokens(coverage)
+    hosts = {sourcing.registrable(u) for u in (original, coverage) if u}
+    best: tuple[int, str, str] | None = None
+    for row in story_rows:
+        if not any(sightings_index.get(h) == row["fingerprint"] for h in hosts):
+            continue
+        shared = path_tokens & (
+            label_tokens(row["fingerprint"]) | label_tokens(_row_headline(row)))
+        if len(shared) < 2:  # one shared word plus a shared host is still noise
+            continue
+        key = (len(shared), row["last_updated"] or "", row["fingerprint"])
+        if best is None or key > best:
+            best = key
+    return best[2] if best else None
+
+
+def recover_verdict(
+    cluster: Cluster,
+    enrichment,
+    story_rows: list,
+    thresholds: Thresholds,
+    sightings_index: dict[str, str],
+    by_fingerprint: dict,
+    now: datetime,
+    cooldown_hours: float,
+    max_reports: int,
+) -> tuple[str | None, bool]:
+    """Decide what a just-enriched cluster is: `(fingerprint, keep_as_update)`.
+
+    - `(None, False)` — not re-coverage; publish normally.
+    - `(fp, True)` — re-coverage the model flagged as a material update, within
+      its budget: record under `fp` but keep rendering it.
+    - `(fp, False)` — re-coverage to suppress; route its rows to `duplicate`.
+
+    Routes through the very same update gate the pre-enrichment pass uses, so a
+    permitted update still gets through and everything else is suppressed."""
+    fp = match_enriched(cluster, enrichment, story_rows, thresholds, sightings_index)
+    if not fp:
+        return None, False
+    keep = cluster.is_update and update_allowed(
+        by_fingerprint.get(fp), now,
+        cooldown_hours=cooldown_hours, max_reports=max_reports)
+    return fp, keep
+
+
 def update_allowed(
     row,
     now: datetime,
@@ -237,6 +352,13 @@ def record_published(
                 if row["link"]:
                     links.append((row["link"], "coverage"))
                     break
+        # Always record the discovering (seed) article. via_line now links it,
+        # so the ledger has to know it was shown — and published_urls must block
+        # re-linking it later. Appended last: the (fingerprint, url) primary key
+        # dedupes a seed URL that is also coverage/original, first role wins.
+        seed_link = next((r["link"] for r in cluster.rows if r["link"]), None)
+        if seed_link:
+            links.append((seed_link, "seed"))
         store.record_story_links(conn, fp, links)
         if enrichment is not None and enrichment.sightings:
             store.record_sightings(

@@ -582,6 +582,24 @@ def source_link_domains(conn: sqlite3.Connection) -> dict[str, str]:
     return domains
 
 
+def sightings_host_index(conn: sqlite3.Connection) -> dict[str, str]:
+    """registrable-host -> fingerprint over every discovery sighting.
+
+    One pass, deterministic: a host cited by several stories resolves to the
+    most recently observed one (observed_at ascending, so later rows overwrite,
+    fingerprint tie-break). A corroborating hint for the post-enrichment
+    re-coverage backstop, never authoritative — a shared host like openai.com
+    across unrelated stories is exactly why it only confirms, never fires alone.
+    """
+    index: dict[str, str] = {}
+    for row in conn.execute(
+        "SELECT domain, fingerprint FROM discovery_sightings"
+        " ORDER BY observed_at ASC, fingerprint ASC"
+    ):
+        index[row["domain"]] = row["fingerprint"]
+    return index
+
+
 def prune_sightings(conn: sqlite3.Connection, retention_days: int) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
     with conn:

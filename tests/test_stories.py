@@ -165,6 +165,45 @@ def test_record_published_records_links(tmp_path):
     conn.close()
 
 
+def test_record_published_records_seed_link_alongside_enrichment(tmp_path):
+    from cybersauce.pipeline.enrich import Enrichment
+    conn = store.connect(tmp_path)
+    row = {"key": "k1", "title": "t", "link": "https://securityboulevard.com/a",
+           "summary": "", "raw_html": "", "source": "securityboulevard.com"}
+    cluster = Cluster(label="ai-agent", impact=4, kind="research", cve_ids=[],
+                      keys=["k1"], rows=[row])
+    enrichment = Enrichment(headline="h", tldr="t", bullets=[],
+                            best_coverage_url="https://wired.test/story",
+                            original_source_url="https://openai.test/adv")
+    stories.record_published(conn, [cluster], {"ai-agent": enrichment})
+    fp = stories.fingerprint("ai-agent", [])
+    roles = {r["url"]: r["role"] for r in conn.execute(
+        "SELECT url, role FROM story_links WHERE fingerprint = ?", (fp,))}
+    assert roles[store._normalize_url("https://securityboulevard.com/a")] == "seed"
+    assert roles[store._normalize_url("https://wired.test/story")] == "coverage"
+    assert roles[store._normalize_url("https://openai.test/adv")] == "original"
+    conn.close()
+
+
+def test_record_published_seed_link_deduped_when_also_coverage(tmp_path):
+    from cybersauce.pipeline.enrich import Enrichment
+    conn = store.connect(tmp_path)
+    row = {"key": "k1", "title": "t", "link": "https://outlet.test/story",
+           "summary": "", "raw_html": "", "source": "Outlet"}
+    cluster = Cluster(label="story", impact=5, kind="breach", cve_ids=[],
+                      keys=["k1"], rows=[row])
+    enrichment = Enrichment(headline="h", tldr="t", bullets=[],
+                            best_coverage_url="https://outlet.test/story",
+                            original_source_url=None)
+    stories.record_published(conn, [cluster], {"story": enrichment})
+    fp = stories.fingerprint("story", [])
+    rows = conn.execute(
+        "SELECT url, role FROM story_links WHERE fingerprint = ?", (fp,)).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["role"] == "coverage"
+    conn.close()
+
+
 def test_record_published_without_enrichment_records_row_links(tmp_path):
     conn = store.connect(tmp_path)
     row = {"key": "k", "title": "t", "link": "https://outlet.test/a",
@@ -273,6 +312,135 @@ def test_multi_cve_roundup_sharing_one_id_is_not_a_duplicate():
     assert stories.match_published(
         "veeam-one-13-1-vulnerabilities", ["CVE-2026-64633"], [roundup],
         stories.Thresholds()) is None
+
+
+# --- post-enrichment re-coverage backstop (2-C) ---------------------------
+
+def _enrichment(headline, coverage=None, original=None):
+    from cybersauce.pipeline.enrich import Enrichment
+    return Enrichment(headline=headline, tldr="", bullets=[],
+                      best_coverage_url=coverage, original_source_url=original)
+
+
+def _cluster(label, cve_ids=()):
+    return Cluster(label=label, impact=6, kind="research",
+                   cve_ids=list(cve_ids), keys=["k1"], rows=[])
+
+
+def test_match_enriched_catches_repost_via_slug_tokens_and_sightings():
+    """The reported case: a fresh generic Security Boulevard post reseeds a
+    month-old OpenAI/Hugging Face incident. The pre-enrichment label
+    ("ai-agent-unsupervised-internet-access") shares no tokens with the old
+    fingerprint, but the chosen canonical URL's slug does, and openai.com was
+    already sighted under the old story."""
+    row = _row("openai-huggingface-authorization-attack",
+               headline="OpenAI Agents Breached Hugging Face Sandbox")
+    enrichment = _enrichment(
+        "OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
+        coverage="https://wired.com/story/openai-agents",
+        original="https://openai.com/index/hugging-face-model-evaluation-security-incident/")
+    sightings = {"openai.com": "openai-huggingface-authorization-attack"}
+    assert stories.match_enriched(
+        _cluster("ai-agent-unsupervised-internet-access"), enrichment, [row],
+        stories.Thresholds(), sightings) == "openai-huggingface-authorization-attack"
+
+
+def test_match_enriched_returns_none_for_an_unrelated_fresh_story():
+    row = _row("acme-payroll-breach", headline="Acme discloses payroll breach")
+    enrichment = _enrichment(
+        "New RCE in FooBar VPN under active exploitation",
+        coverage="https://wired.com/foobar-vpn",
+        original="https://foobar.com/security/advisory-2026-01")
+    assert stories.match_enriched(
+        _cluster("foobar-vpn-rce"), enrichment, [row],
+        stories.Thresholds(), {}) is None
+
+
+def test_match_enriched_host_hit_alone_does_not_fire():
+    """A shared host (openai.com sighted under the old story) with no slug or
+    headline overlap is noise — the backstop must not suppress on it alone."""
+    row = _row("openai-dev-day-keynote", headline="OpenAI Dev Day keynote recap")
+    enrichment = _enrichment(
+        "Acme ransomware hits a hospital network",
+        original="https://openai.com/blog/some-unrelated-marketing-post")
+    sightings = {"openai.com": "openai-dev-day-keynote"}
+    assert stories.match_enriched(
+        _cluster("acme-ransomware-hospital"), enrichment, [row],
+        stories.Thresholds(), sightings) is None
+
+
+def test_match_enriched_catches_drift_via_the_enriched_headline():
+    """No chosen URLs at all: the enriched headline alone reuses match_published
+    to catch label drift the generic cluster slug missed (Levi Strauss)."""
+    row = _row("levis-corporate-data-breach",
+               headline="Levi Strauss & Co. says hackers stole corporate data in cyberattack")
+    enrichment = _enrichment(
+        "Corporate Data Stolen in Levi Strauss Cyberattack")
+    assert stories.match_enriched(
+        _cluster("some-unrelated-cluster-slug"), enrichment, [row],
+        stories.Thresholds(), {}) == "levis-corporate-data-breach"
+
+
+def test_recover_verdict_suppresses_a_non_update_match():
+    row = _row("openai-huggingface-authorization-attack",
+               headline="OpenAI Agents Breached Hugging Face Sandbox")
+    enrichment = _enrichment(
+        "OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
+        original="https://openai.com/index/hugging-face-model-evaluation-security-incident/")
+    sightings = {"openai.com": "openai-huggingface-authorization-attack"}
+    fp, keep = stories.recover_verdict(
+        _cluster("ai-agent-unsupervised-internet-access"), enrichment, [row],
+        stories.Thresholds(), sightings, {row["fingerprint"]: row},
+        datetime(2026, 8, 24, tzinfo=timezone.utc), 168.0, 2)
+    assert fp == "openai-huggingface-authorization-attack"
+    assert keep is False
+
+
+def test_recover_verdict_keeps_a_permitted_material_update():
+    old = "2026-08-01T00:00:00+00:00"  # well past the 168h cooldown
+    row = _row("openai-huggingface-authorization-attack", updated=old,
+               headline="OpenAI Agents Breached Hugging Face Sandbox")
+    enrichment = _enrichment(
+        "OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
+        original="https://openai.com/index/hugging-face-model-evaluation-security-incident/")
+    sightings = {"openai.com": "openai-huggingface-authorization-attack"}
+    cluster = _cluster("ai-agent-unsupervised-internet-access")
+    cluster.is_update = True
+    fp, keep = stories.recover_verdict(
+        cluster, enrichment, [row], stories.Thresholds(), sightings,
+        {row["fingerprint"]: row}, datetime(2026, 8, 24, tzinfo=timezone.utc),
+        168.0, 2)
+    assert fp == "openai-huggingface-authorization-attack"
+    assert keep is True
+
+
+def test_recover_verdict_suppresses_an_update_over_its_budget():
+    row = _row("openai-huggingface-authorization-attack",
+               updated="2026-08-01T00:00:00+00:00", report_count=2,
+               headline="OpenAI Agents Breached Hugging Face Sandbox")
+    enrichment = _enrichment(
+        "OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
+        original="https://openai.com/index/hugging-face-model-evaluation-security-incident/")
+    sightings = {"openai.com": "openai-huggingface-authorization-attack"}
+    cluster = _cluster("ai-agent-unsupervised-internet-access")
+    cluster.is_update = True
+    fp, keep = stories.recover_verdict(
+        cluster, enrichment, [row], stories.Thresholds(), sightings,
+        {row["fingerprint"]: row}, datetime(2026, 8, 24, tzinfo=timezone.utc),
+        168.0, 2)
+    assert fp == "openai-huggingface-authorization-attack"
+    assert keep is False
+
+
+def test_recover_verdict_no_match_returns_none():
+    row = _row("acme-payroll-breach", headline="Acme discloses payroll breach")
+    enrichment = _enrichment("Totally unrelated fresh story about widgets")
+    fp, keep = stories.recover_verdict(
+        _cluster("widget-story"), enrichment, [row], stories.Thresholds(), {},
+        {row["fingerprint"]: row}, datetime(2026, 8, 24, tzinfo=timezone.utc),
+        168.0, 2)
+    assert fp is None
+    assert keep is False
 
 
 # --- update budget --------------------------------------------------------

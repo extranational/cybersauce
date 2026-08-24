@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 import httpx
@@ -36,7 +37,8 @@ SCREEN_DROPS: list[dict] = []
 
 
 def _record_drop(
-    url: str, kind: str, score: float, signals: list, error: str | None = None
+    url: str, kind: str, score: float, signals: list, error: str | None = None,
+    extra: dict | None = None,
 ) -> None:
     entry = {
         "url": url,
@@ -46,6 +48,8 @@ def _record_drop(
     }
     if error is not None:
         entry["error"] = error
+    if extra:
+        entry.update(extra)
     SCREEN_DROPS.append(entry)
 
 
@@ -63,6 +67,100 @@ def _normalize(url: str) -> str:
 class Page:
     text: str
     links: list[sourcing.PageLink]
+    published: datetime | None = None
+
+
+_URL_DATE_RE = re.compile(r"/(\d{4})/(\d{2})(?:/(\d{2}))?(?:/|$)")
+
+
+def _parse_date(value) -> datetime | None:
+    """Best-effort, total ISO-8601 parse normalized to tz-aware UTC. Any failure
+    yields None; a tz-naive timestamp is assumed to be UTC."""
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):  # Python 3.10 fromisoformat rejects the Z suffix
+        s = s[:-1] + "+00:00"
+    dt = None
+    for candidate in (s, s[:10]):  # fall back to the date-only prefix
+        try:
+            dt = datetime.fromisoformat(candidate)
+            break
+        except ValueError:
+            continue
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _jsonld_date(raw: str | None) -> datetime | None:
+    """First parseable datePublished anywhere in a JSON-LD blob (object, list,
+    or @graph)."""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001 — malformed JSON-LD is just no date
+        return None
+    found: list = []
+
+    def walk(obj) -> None:
+        if isinstance(obj, dict):
+            if "datePublished" in obj:
+                found.append(obj["datePublished"])
+            for value in obj.values():
+                walk(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item)
+
+    walk(data)
+    for value in found:
+        dt = _parse_date(value)
+        if dt:
+            return dt
+    return None
+
+
+def _extract_published(html: str, url: str) -> datetime | None:
+    """First available publish date, in order: article:published_time meta →
+    name=date / itemprop=datePublished / dc.date meta → JSON-LD datePublished →
+    a /YYYY/MM/ (or /YYYY/MM/DD/) segment in the URL path. Total: None on any
+    failure. Parses its own soup so JSON-LD survives (fetch_readable's parse
+    decomposes <script>)."""
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+        for meta in soup.find_all("meta"):
+            if (meta.get("property") or "").lower() == "article:published_time":
+                dt = _parse_date(meta.get("content"))
+                if dt:
+                    return dt
+        for meta in soup.find_all("meta"):
+            name = (meta.get("name") or "").lower()
+            itemprop = (meta.get("itemprop") or "").lower()
+            if name == "date" or itemprop == "datepublished" or name.startswith("dc.date"):
+                dt = _parse_date(meta.get("content"))
+                if dt:
+                    return dt
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            dt = _jsonld_date(script.string or script.get_text())
+            if dt:
+                return dt
+        match = _URL_DATE_RE.search(url)
+        if match:
+            year, month = int(match.group(1)), int(match.group(2))
+            day = int(match.group(3) or 1)
+            try:
+                return datetime(year, month, day, tzinfo=timezone.utc)
+            except ValueError:
+                return None
+    except Exception:  # noqa: BLE001 — dating is best-effort, never fatal
+        return None
+    return None
 
 
 def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLink]]:
@@ -150,7 +248,7 @@ def fetch_readable(url: str, client: httpx.Client, config: Config) -> Page | Non
         # Record it anyway — an engine outage must not be invisible.
         _record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
         return None  # screener crash: fail CLOSED for transient pages
-    return Page(text=text, links=links)
+    return Page(text=text, links=links, published=_extract_published(resp.text, url))
 
 
 @dataclass
@@ -223,6 +321,50 @@ def _safe_candidates(urls: list[str]) -> list[str]:
     return [u for u in urls if u.lower().startswith(("http://", "https://"))]
 
 
+def _cluster_reference_date(cluster: Cluster) -> datetime | None:
+    """Anchor for "old": the freshest thing that actually entered the feed for
+    this cluster — max parseable row `published`, else max `first_seen`."""
+    def rget(row, key):
+        try:
+            return row[key]
+        except (KeyError, IndexError, TypeError):
+            return None
+
+    published = [d for d in (_parse_date(rget(r, "published")) for r in cluster.rows) if d]
+    if published:
+        return max(published)
+    first_seen = [d for d in (_parse_date(rget(r, "first_seen")) for r in cluster.rows) if d]
+    if first_seen:
+        return max(first_seen)
+    return None
+
+
+def _gate_recency(
+    url: str | None, page_dates: dict[str, datetime], client: httpx.Client,
+    config: Config, reference: datetime | None, max_age: int,
+) -> str | None:
+    """Drop a chosen URL whose page predates the cluster reference by more than
+    max_age days. Fail-open: no resolvable date → keep the url unchanged."""
+    if url is None:
+        return None
+    date = page_dates.get(_normalize(url))
+    if date is None:
+        # Chosen URLs only, so ≤2 extra fetches per story. Reuses the screened
+        # fetch so a quarantined page still can't feed us a date.
+        page = fetch_readable(url, client, config)
+        if page is not None:
+            date = page.published
+    if date is None:
+        return url  # fail-open on a dateless source
+    if reference is not None and date < reference - timedelta(days=max_age):
+        _record_drop(
+            url, "stale_source", 0.0, [],
+            extra={"published": date.isoformat(), "reference": reference.isoformat()},
+        )
+        return None
+    return url
+
+
 def enrich_cluster(
     cluster: Cluster, config: Config, client: httpx.Client,
     published: set[str] | None = None,
@@ -248,6 +390,7 @@ def enrich_cluster(
 
         max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
         pages: list[tuple[str, str]] = []
+        page_dates: dict[str, datetime] = {}
         attributions: list[sourcing.SourceCandidate] = []
         for url in [r.url for r in results] + [
             u for u in candidates if u not in {r.url for r in results}
@@ -257,6 +400,8 @@ def enrich_cluster(
             page = fetch_readable(url, client, config)
             if page:
                 pages.append((url, page.text))
+                if page.published:
+                    page_dates[_normalize(url)] = page.published
                 for candidate in sourcing.source_candidates(url, page.links):
                     if websearch.is_paywalled(candidate.url, config.paywalled_domains):
                         continue
@@ -338,6 +483,14 @@ def enrich_cluster(
         page_links = [l for _, text in pages for l in extract_urls(text)]
         if original:
             original = sourcing.rewrite_url(original, page_links)
+
+        # Recency gate — the single choke point, mirroring the same-site check:
+        # a month-old canonical page picked as the source/coverage is dropped so
+        # a fresh story doesn't re-publish old news under old links.
+        reference = _cluster_reference_date(cluster)
+        max_age = int(config.enrichment.get("max_source_age_days", 14))
+        original = _gate_recency(original, page_dates, client, config, reference, max_age)
+        coverage = _gate_recency(coverage, page_dates, client, config, reference, max_age)
 
         # Both pools are already paywall-filtered above; recording them is
         # free — discovery pays for no extra network calls.

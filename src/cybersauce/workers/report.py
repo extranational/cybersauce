@@ -61,6 +61,21 @@ def record_enrichment_drops(conn: sqlite3.Connection) -> int:
     return len(enrich.SCREEN_DROPS)
 
 
+def _suppress_recovered(cluster, fp, enrichment, block_candidates, conn):
+    """Drop a post-enrichment re-coverage match from the render set, returning a
+    `(fingerprint, headline, url)` backfill tuple when the matched story still
+    lacks a source and this cluster found a (2-A-passing) primary — so the found
+    document still attaches as a one-line source instead of republishing.
+
+    The original_source_url is already recency-gated inside enrich_cluster, so
+    a non-None value here has passed 2-A."""
+    if cluster in block_candidates:
+        block_candidates.remove(cluster)
+    if enrichment.original_source_url and not store.story_has_source(conn, fp):
+        return (fp, enrichment.headline, enrichment.original_source_url)
+    return None
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -227,6 +242,40 @@ def _run_locked(
     block_candidates = renderable
     enrichments = enrich.enrich_clusters(block_candidates, config, published_urls)
 
+    # -- post-enrichment re-coverage backstop (2-C) -------------------------
+    # The pre-enrichment label match only had the drifted cluster slug to go on.
+    # Now that enrichment has run, the real headline and the chosen canonical
+    # URL let us catch a month-old repost that slipped past it, and route it
+    # through the same update gate so a permitted material update still posts.
+    sightings_index = store.sightings_host_index(conn)
+    recovered_keys: set[str] = set()
+    recovered_backfills: list[tuple[str, str, str]] = []
+    for cluster in list(block_candidates):
+        enrichment = enrichments.get(cluster.label)
+        if enrichment is None or cluster.label in matched:
+            continue
+        fp, keep_as_update = stories.recover_verdict(
+            cluster, enrichment, story_rows, thresholds, sightings_index,
+            by_fingerprint, now,
+            cooldown_hours=float(config.triage.get(
+                "update_cooldown_hours", stories.UPDATE_COOLDOWN_HOURS)),
+            max_reports=int(config.triage.get(
+                "update_max_reports", stories.UPDATE_MAX_REPORTS)),
+        )
+        if not fp:
+            continue
+        matched[cluster.label] = fp
+        cluster.is_duplicate = True
+        if keep_as_update:
+            continue  # permitted material update: keep it, recorded under fp
+        recovered_keys.update(cluster.keys)
+        backfill = _suppress_recovered(
+            cluster, fp, enrichment, block_candidates, conn)
+        if backfill is not None:
+            recovered_backfills.append(backfill)
+    if recovered_keys and not dry_run:
+        store.set_disposition(conn, list(recovered_keys), "duplicate")
+
     # -- CVE roundup --------------------------------------------------------
     all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
     with httpx.Client() as nvd_client:
@@ -306,6 +355,10 @@ def _run_locked(
                 if found is None or not found.original_source_url:
                     continue
                 backfills.append((fp, found.headline, found.original_source_url))
+    # The 2-C backstop already enriched its matches, so their primaries attach
+    # here without a second fetch — the enrichment that found them passed 2-A.
+    if not dry_run:
+        backfills.extend(recovered_backfills)
 
     # -- render + assemble --------------------------------------------------
     enriched_labels = set(enrichments)
@@ -358,7 +411,8 @@ def _run_locked(
 
     cve_row_keys = {r["key"] for r in cve_rows}
     published_keys = [
-        k for c in publish_list for k in c.keys if k not in cve_row_keys
+        k for c in publish_list for k in c.keys
+        if k not in cve_row_keys and k not in recovered_keys
     ] + list(floor_verdict.publish_keys)
 
     if dry_run:

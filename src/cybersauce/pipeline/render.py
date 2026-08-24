@@ -145,10 +145,22 @@ def _best_row(cluster: Cluster):
 
 def via_line(cluster: Cluster) -> str:
     seen: list[str] = []
+    # First safe link per source name — the discovering article, made
+    # clickable so the fresh source that justified publishing is reachable
+    # even when enrichment's chosen Source/Coverage point elsewhere.
+    link_for: dict[str, str] = {}
     for row in cluster.rows:
-        if row["source"] not in seen:
-            seen.append(row["source"])
-    shown = ", ".join(seen[:2])
+        source = row["source"]
+        if source not in seen:
+            seen.append(source)
+        if source not in link_for:
+            safe = safe_url(row["link"])
+            if safe:
+                link_for[source] = safe
+    parts = [
+        f"<{link_for[s]}|{s}>" if s in link_for else s for s in seen[:2]
+    ]
+    shown = ", ".join(parts)
     extra = len(cluster.rows) - len(seen[:2])
     suffix = f" (+{extra})" if extra > 0 else ""
     return f"👁 via {shown}{suffix}"
