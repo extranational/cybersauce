@@ -12,6 +12,7 @@ from cybersauce.pipeline import enrich as enrich_mod
 from cybersauce.pipeline import stories as stories_mod
 from cybersauce.pipeline import synthesize
 from cybersauce.pipeline import triage as triage_mod
+from cybersauce.pipeline.policy import PolicyResult
 from cybersauce.pipeline.triage import Cluster, TriageResult
 from cybersauce.workers import report
 
@@ -1200,3 +1201,27 @@ def test_mark_recoverage_downgrades_update_over_report_cap():
         datetime.now(timezone.utc),
     )
     assert c.is_update is False  # budget exhausted: suppressed, not updated
+
+
+def test_select_cve_rows_excludes_breaking_discard_duplicate():
+    rows = [{"key": k} for k in ("a", "b", "c", "d", "e")]
+    results = {k: TriageResult(impact=5, kind="cve") for k in ("a", "b", "c", "d")}
+    results["e"] = TriageResult(impact=5, kind="breach")
+    mk = lambda key: Cluster(label=key, impact=5, kind="cve", cve_ids=[],
+                             keys=[key], rows=[])
+    verdict = PolicyResult(
+        breaking=[mk("b")], discard=[mk("c")], duplicates=[mk("d")]
+    )
+    picked = report._select_cve_rows(rows, results, verdict)
+    assert [r["key"] for r in picked] == ["a"]  # e: not cve; b/c/d: excluded
+
+
+def test_published_keys_excludes_cve_rows_and_recovered():
+    publish_list = [
+        Cluster(label="x", impact=8, kind="breach", cve_ids=[],
+                keys=["p1", "p2", "cve1"], rows=[]),
+    ]
+    cve_rows = [{"key": "cve1"}]
+    floor = cve_mod.FloorVerdict(publish_keys=["cve1"])
+    keys = report._published_keys(publish_list, cve_rows, {"p2"}, floor)
+    assert keys == ["p1", "cve1"]  # p2 recovered; cve1 only via the floor

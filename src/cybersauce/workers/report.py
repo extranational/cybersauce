@@ -186,6 +186,39 @@ def _mark_recoverage(
     return matched
 
 
+def _select_cve_rows(rows: list, results: dict, verdict) -> list:
+    """Rows the CVE roundup may consider. Mid-tier CVE records live only in
+    the code-built roundup, never as story blocks; a breaking-tier CVE
+    cluster still gets a block, so its rows are kept out of the roundup to
+    avoid a duplicate entry. Rows the discard or duplicates verdicts
+    rejected must not reappear here: they get their own dispositions, which
+    mark_reported would otherwise overwrite."""
+    excluded = (
+        {k for c in verdict.breaking for k in c.keys}
+        | {k for c in verdict.discard for k in c.keys}
+        | {k for c in verdict.duplicates for k in c.keys}
+    )
+    return [
+        r for r in rows
+        if results.get(r["key"]) and results[r["key"]].kind == "cve"
+        and r["key"] not in excluded
+    ]
+
+
+def _published_keys(
+    publish_list: list, cve_rows: list, recovered_keys: set, floor_verdict
+) -> list[str]:
+    """Keys to mark reported: every published cluster's non-CVE rows (CVE
+    rows answer to the CVSS floor, not the impact band; rows the backstop
+    recovered as re-coverage keep their duplicate disposition), plus the
+    floor's cleared CVE rows."""
+    cve_row_keys = {r["key"] for r in cve_rows}
+    return [
+        k for c in publish_list for k in c.keys
+        if k not in cve_row_keys and k not in recovered_keys
+    ] + list(floor_verdict.publish_keys)
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -249,9 +282,6 @@ def _run_locked(
         store.set_disposition(conn, [k for c in verdict.discard for k in c.keys], "low_impact")
 
     # Every run posts the full digest: breaking + mid-tier + CVE roundup.
-    # Mid-tier CVE records live only in the code-built roundup, never as
-    # story blocks; a breaking-tier CVE cluster still gets a block, so its
-    # rows are kept out of the roundup to avoid a duplicate entry.
     # Clusters that render something: breaking blocks plus mid-tier one-liners.
     # Mid-tier CVE clusters render only through the code-built roundup, so they
     # are excluded here and governed solely by the floor gate below.
@@ -260,19 +290,7 @@ def _run_locked(
     # clusters keep their non-CVE rows here; their CVE rows are removed when
     # published_keys is built, because the floor decides those, not the band.
     publish_list = verdict.breaking + verdict.midtier
-    breaking_keys = {k for c in verdict.breaking for k in c.keys}
-    # Rows the discard or duplicates verdicts rejected must not reappear here:
-    # they are marked low_impact / duplicate above, and mark_reported would
-    # otherwise overwrite that disposition.
-    discard_keys = {k for c in verdict.discard for k in c.keys}
-    duplicate_keys = {k for c in verdict.duplicates for k in c.keys}
-    cve_rows = [
-        r for r in rows
-        if results.get(r["key"]) and results[r["key"]].kind == "cve"
-        and r["key"] not in breaking_keys
-        and r["key"] not in discard_keys
-        and r["key"] not in duplicate_keys
-    ]
+    cve_rows = _select_cve_rows(rows, results, verdict)
     if not publish_list and not cve_rows:
         print("quiet period: nothing cleared the publish bar")
         if not dry_run:
@@ -452,11 +470,8 @@ def _run_locked(
     if not report or report.strip() == NO_RELEVANT_ITEMS:
         report = NO_RELEVANT_ITEMS
 
-    cve_row_keys = {r["key"] for r in cve_rows}
-    published_keys = [
-        k for c in publish_list for k in c.keys
-        if k not in cve_row_keys and k not in recovered_keys
-    ] + list(floor_verdict.publish_keys)
+    published_keys = _published_keys(
+        publish_list, cve_rows, recovered_keys, floor_verdict)
 
     if dry_run:
         print("\n--- report (dry run, not posted) ---\n")
