@@ -233,3 +233,38 @@ def test_repo_sources_yaml_loads(tmp_path):
     }
     assert all(not s.enabled for s in sources if s.type == "nitter")
     load_config(root)
+
+
+# --- typed section configs (models.py) --------------------------------------
+
+def test_triage_config_defaults():
+    from cybersauce.models import TriageConfig
+
+    assert TriageConfig.from_dict({}) == TriageConfig()
+    assert TriageConfig().batch_size == 50
+    assert TriageConfig().update_cooldown_hours == 168.0
+    assert TriageConfig().model is None
+
+
+def test_section_config_coerces_yaml_scalars():
+    from cybersauce.models import EnrichmentConfig, TriageConfig
+
+    t = TriageConfig.from_dict({"batch_size": "25", "duplicate_similarity": "0.7"})
+    assert t.batch_size == 25 and isinstance(t.batch_size, int)
+    assert t.duplicate_similarity == 0.7
+    e = EnrichmentConfig.from_dict({"nvd_deadline_seconds": 60})
+    assert e.nvd_deadline_seconds == 60.0 and isinstance(e.nvd_deadline_seconds, float)
+
+
+def test_section_config_rejects_unknown_keys():
+    from cybersauce.models import PublishingConfig
+
+    with pytest.raises(ValueError, match="publish_treshold"):
+        PublishingConfig.from_dict({"publish_treshold": 5})
+
+
+def test_section_config_rejects_uncoercible_values():
+    from cybersauce.models import PublishingConfig
+
+    with pytest.raises(ValueError, match="cve_cvss_floor"):
+        PublishingConfig.from_dict({"cve_cvss_floor": "not-a-number"})

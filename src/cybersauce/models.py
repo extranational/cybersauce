@@ -1,6 +1,7 @@
 """Core data types shared across the workers."""
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +54,84 @@ class Observation:
     provenance: str  # adapter name family: link | inbox | graph | endorsement | search
     evidence: str    # one human-readable line, e.g. "linked from <article url>"
     weight: float = 1.0
+
+
+# --- typed config sections ---------------------------------------------------
+# Field defaults here are THE defaults — config.py no longer carries a parallel
+# _DEFAULT_* dict, and call sites no longer repeat them inline. from_dict
+# rejects unknown keys and uncoercible values so a config.yaml typo fails at
+# startup instead of being silently swallowed by dict.get().
+
+_COERCERS = {"bool": bool, "int": int, "float": float}
+
+
+def _from_dict(cls, section: str, data: dict):
+    field_types = {f.name: f.type for f in dataclasses.fields(cls)}
+    unknown = set(data) - set(field_types)
+    if unknown:
+        raise ValueError(
+            f"{section}: unknown key(s): {', '.join(sorted(unknown))}"
+        )
+    kwargs = {}
+    for name, value in data.items():
+        coerce = _COERCERS.get(field_types[name])
+        if coerce is None or value is None:
+            kwargs[name] = value
+            continue
+        try:
+            kwargs[name] = coerce(value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"{section}.{name}: {value!r} is not a {field_types[name]}"
+            ) from e
+    return cls(**kwargs)
+
+
+@dataclass(frozen=True)
+class TriageConfig:
+    enabled: bool = True
+    model: str | None = None
+    batch_size: int = 50
+    noise_warn_rate: float = 0.3
+    noise_warn_min_items: int = 10
+    duplicate_similarity: float = 0.5
+    duplicate_similarity_mixed: float = 0.6
+    duplicate_cve_overlap: float = 0.5
+    update_cooldown_hours: float = 168.0
+    update_max_reports: int = 2
+    story_index_max: int = 60
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TriageConfig":
+        return _from_dict(cls, "triage", data)
+
+
+@dataclass(frozen=True)
+class PublishingConfig:
+    publish_threshold: int = 7
+    discard_threshold: int = 4
+    cve_cvss_floor: float = 6.0
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PublishingConfig":
+        return _from_dict(cls, "publishing", data)
+
+
+@dataclass(frozen=True)
+class EnrichmentConfig:
+    enabled: bool = True
+    model: str | None = None
+    max_stories_per_section: int = 3
+    max_fetches_per_story: int = 5
+    max_source_age_days: int = 14
+    nvd_enabled: bool = True
+    nvd_max_per_run: int = 50
+    nvd_null_retry_hours: int = 24
+    nvd_deadline_seconds: float = 300.0
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "EnrichmentConfig":
+        return _from_dict(cls, "enrichment", data)
 
 
 @dataclass
