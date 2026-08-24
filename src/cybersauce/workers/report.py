@@ -136,6 +136,56 @@ def _triage_rows(
     return results
 
 
+def _thresholds(config: Config):
+    from cybersauce.pipeline import stories
+
+    return stories.Thresholds(
+        narrative=config.triage.duplicate_similarity,
+        mixed=config.triage.duplicate_similarity_mixed,
+        cve_overlap=config.triage.duplicate_cve_overlap,
+    )
+
+
+def _mark_recoverage(
+    clusters: list, story_rows: list, thresholds, by_fingerprint: dict,
+    config: Config, now: datetime,
+) -> dict[str, str]:
+    """Deterministic re-coverage check against published-story memory.
+
+    The LLM's duplicate_of call is the only other cross-run defense and it
+    fires on well under 1% of items, so the same story republishes hours
+    later under a slightly reworded label; matching on the label and the
+    published headline catches that drift. Returns label -> fingerprint of
+    the story each matching cluster re-covers, so a repeat is recorded
+    against the original row rather than minting an alias. Mutates clusters:
+    sets is_duplicate, and downgrades is_update outside the update budget —
+    an update is a bounded exception to suppression, not a way around it."""
+    from cybersauce.pipeline import stories
+
+    matched: dict[str, str] = {}
+    for cluster in clusters:
+        fp = stories.match_published(
+            cluster.label, cluster.cve_ids, story_rows, thresholds,
+            headline=stories.cluster_headline(cluster),
+        )
+        # The model's own call is an exact fingerprint, so prefer it when the
+        # deterministic pass found nothing.
+        fp = fp or (
+            cluster.duplicate_of
+            if cluster.duplicate_of in by_fingerprint else None
+        )
+        if fp:
+            cluster.is_duplicate = True
+            matched[cluster.label] = fp
+        if cluster.is_update and not stories.update_allowed(
+            by_fingerprint.get(fp) if fp else None, now,
+            cooldown_hours=config.triage.update_cooldown_hours,
+            max_reports=config.triage.update_max_reports,
+        ):
+            cluster.is_update = False
+    return matched
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -187,37 +237,10 @@ def _run_locked(
 
     clusters = triage.build_clusters(rows, results)
 
-    # Deterministic re-coverage check. The LLM's duplicate_of call is the only
-    # other cross-run defense and it fires on well under 1% of items, so the
-    # same story republishes hours later under a slightly reworded label.
-    # Matching on the label and the published headline catches that drift.
-    thresholds = stories.Thresholds(
-        narrative=config.triage.duplicate_similarity,
-        mixed=config.triage.duplicate_similarity_mixed,
-        cve_overlap=config.triage.duplicate_cve_overlap,
-    )
+    thresholds = _thresholds(config)
     by_fingerprint = {r["fingerprint"]: r for r in story_rows}
-    # label -> fingerprint of the story this cluster re-covers, so a repeat is
-    # recorded against the original row rather than minting an alias.
-    matched: dict[str, str] = {}
-    for cluster in clusters:
-        fp = stories.match_published(
-            cluster.label, cluster.cve_ids, story_rows, thresholds,
-            headline=stories.cluster_headline(cluster),
-        )
-        # The model's own call is an exact fingerprint, so prefer it when the
-        # deterministic pass found nothing.
-        fp = fp or (cluster.duplicate_of if cluster.duplicate_of in by_fingerprint else None)
-        if fp:
-            cluster.is_duplicate = True
-            matched[cluster.label] = fp
-        # An update is a bounded exception to suppression, not a way around it.
-        if cluster.is_update and not stories.update_allowed(
-            by_fingerprint.get(fp) if fp else None, now,
-            cooldown_hours=config.triage.update_cooldown_hours,
-            max_reports=config.triage.update_max_reports,
-        ):
-            cluster.is_update = False
+    matched = _mark_recoverage(
+        clusters, story_rows, thresholds, by_fingerprint, config, now)
 
     verdict = policy.partition(clusters, config)
 

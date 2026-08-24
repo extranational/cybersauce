@@ -1165,3 +1165,38 @@ def test_triage_rows_rehydrates_persisted_triage_without_llm(conn, monkeypatch):
     assert (r.impact, r.cve_ids, r.cluster, r.kind) == (
         8, ["CVE-2026-1111"], "some-story", "cve"
     )
+
+
+def _story_row(fp, headline, last_updated="2026-08-20T00:00:00+00:00",
+               report_count=1, cve_ids="[]"):
+    return {"fingerprint": fp, "headline": headline, "cve_ids": cve_ids,
+            "last_updated": last_updated, "report_count": report_count,
+            "first_reported": last_updated}
+
+
+def test_mark_recoverage_flags_republished_story():
+    c = Cluster(label="acme-widget-breach", impact=9, kind="breach",
+                cve_ids=[], keys=["k1"], rows=[])
+    story_rows = [_story_row("acme-widget-breach", "Acme widget breach")]
+    cfg = make_config()
+    matched = report._mark_recoverage(
+        [c], story_rows, report._thresholds(cfg),
+        {r["fingerprint"]: r for r in story_rows}, cfg,
+        datetime.now(timezone.utc),
+    )
+    assert matched == {"acme-widget-breach": "acme-widget-breach"}
+    assert c.is_duplicate is True
+
+
+def test_mark_recoverage_downgrades_update_over_report_cap():
+    c = Cluster(label="acme-widget-breach", impact=9, kind="breach",
+                cve_ids=[], keys=["k1"], rows=[], is_update=True)
+    story_rows = [_story_row("acme-widget-breach", "Acme widget breach",
+                             report_count=2)]
+    cfg = make_config()
+    report._mark_recoverage(
+        [c], story_rows, report._thresholds(cfg),
+        {r["fingerprint"]: r for r in story_rows}, cfg,
+        datetime.now(timezone.utc),
+    )
+    assert c.is_update is False  # budget exhausted: suppressed, not updated
