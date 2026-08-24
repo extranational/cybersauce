@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -219,6 +220,64 @@ def _published_keys(
     ] + list(floor_verdict.publish_keys)
 
 
+@dataclass
+class CveStage:
+    """The CVE roundup and everything the orchestrator needs from it."""
+    floor_verdict: "cve.FloorVerdict"
+    roundup: str
+    top_headline: str | None
+    published_midtier_clusters: list
+
+
+def _build_cve_stage(
+    conn: sqlite3.Connection, cve_rows: list, results: dict, verdict,
+    config: Config, now: datetime,
+) -> CveStage:
+    """NVD lookup, CVSS floor, deterministic roundup text, and the mid-tier
+    CVE clusters that actually published. Such a cluster never renders as a
+    story block, but it still *publishes* when a row clears the floor, and
+    record_published must be told about every cluster that published or
+    cross-run duplicate suppression and story_links silently stop covering
+    those links. Held clusters — any row still awaiting a score — stay out:
+    record_published fingerprints the cluster's full CVE-id union, so even
+    one published sibling would fingerprint the held row's id, and on the
+    next run the held row would match that fingerprint and be suppressed
+    forever without ever having been published."""
+    import httpx
+
+    from cybersauce.pipeline import cve
+
+    all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
+    with httpx.Client() as nvd_client:
+        cvss_map = cve.lookup(conn, all_ids, config, nvd_client, now=now)
+    # nvd_enabled: false disables the gate rather than emptying the section.
+    floor = config.publishing.cve_cvss_floor
+    if not config.enrichment.nvd_enabled:
+        floor = None
+    floor_verdict = cve.apply_floor(cve_rows, results, cvss_map, floor)
+    published_cve_keys = set(floor_verdict.publish_keys)
+    roundup_entries = [
+        e for e in cve.entries_from_items(
+            [r for r in cve_rows if r["key"] in published_cve_keys],
+            results, cvss_map)
+        if e.cve_id in floor_verdict.allowed_ids
+    ]
+    held = set(floor_verdict.hold_keys)
+    published_midtier = [
+        c for c in verdict.midtier
+        if c.kind == "cve" and published_cve_keys.intersection(c.keys)
+        and not held.intersection(c.keys)
+    ]
+    return CveStage(
+        floor_verdict=floor_verdict,
+        roundup=cve.build_roundup(roundup_entries),
+        # A CVE-roundup-only digest has no story block for the MDX title to
+        # borrow; the top CVE's headline is the deterministic fallback.
+        top_headline=cve.top_headline(roundup_entries),
+        published_midtier_clusters=published_midtier,
+    )
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -340,49 +399,13 @@ def _run_locked(
         store.set_disposition(conn, list(recovered_keys), "duplicate")
 
     # -- CVE roundup --------------------------------------------------------
-    all_ids = [c for r in cve_rows for c in results[r["key"]].cve_ids]
-    with httpx.Client() as nvd_client:
-        cvss_map = cve.lookup(conn, all_ids, config, nvd_client, now=now)
-    # nvd_enabled: false disables the gate rather than emptying the section.
-    floor = config.publishing.cve_cvss_floor
-    if not config.enrichment.nvd_enabled:
-        floor = None
-    floor_verdict = cve.apply_floor(cve_rows, results, cvss_map, floor)
+    cve_stage = _build_cve_stage(conn, cve_rows, results, verdict, config, now)
+    floor_verdict = cve_stage.floor_verdict
     if not dry_run:
         store.set_disposition(conn, floor_verdict.below_floor_keys, "below_floor")
-    published_cve_keys = set(floor_verdict.publish_keys)
-    roundup_entries = [
-        e for e in cve.entries_from_items(
-            [r for r in cve_rows if r["key"] in published_cve_keys],
-            results, cvss_map)
-        if e.cve_id in floor_verdict.allowed_ids
-    ]
-    cve_roundup = cve.build_roundup(roundup_entries)
-    # A CVE-roundup-only digest has no story block for the MDX title to borrow;
-    # the top CVE's headline is the deterministic fallback.
-    top_cve_headline = cve.top_headline(roundup_entries)
-    # Mid-tier CVE clusters never render as story blocks (they only ever show
-    # up in the code-built roundup above), so `renderable` excludes them
-    # entirely. But such a cluster still *publishes* when at least one of its
-    # rows clears the floor, and record_published (below) must be told about
-    # every cluster that actually published or cross-run duplicate
-    # suppression and story_links silently stop covering those links. Held
-    # clusters (rows still awaiting a score) must stay out of this list: a
-    # fingerprinted-but-not-really-published cluster would be flagged
-    # duplicate on the very next run and suppressed forever once its score
-    # finally arrives. A *partly* held cluster must stay out too: record_published
-    # fingerprints cluster.cve_ids, the union across all of the cluster's rows,
-    # so even a single published row would fingerprint the held row's CVE id
-    # right alongside it. On the next run the held row's tokens (label plus
-    # its own id) would score high enough against that fingerprint to be
-    # flagged a duplicate and suppressed forever, once again losing a CVE
-    # that was never actually published.
-    held_cve_keys = set(floor_verdict.hold_keys)
-    published_midtier_cve_clusters = [
-        c for c in verdict.midtier
-        if c.kind == "cve" and published_cve_keys.intersection(c.keys)
-        and not held_cve_keys.intersection(c.keys)
-    ]
+    cve_roundup = cve_stage.roundup
+    top_cve_headline = cve_stage.top_headline
+    published_midtier_cve_clusters = cve_stage.published_midtier_clusters
 
     if not renderable and not floor_verdict.publish_keys:
         print("quiet period: nothing cleared the publish bar")

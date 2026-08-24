@@ -1225,3 +1225,19 @@ def test_published_keys_excludes_cve_rows_and_recovered():
     floor = cve_mod.FloorVerdict(publish_keys=["cve1"])
     keys = report._published_keys(publish_list, cve_rows, {"p2"}, floor)
     assert keys == ["p1", "cve1"]  # p2 recovered; cve1 only via the floor
+
+
+def test_build_cve_stage_floor_disabled_publishes_all(conn, monkeypatch):
+    monkeypatch.setattr(cve_mod, "lookup",
+                        lambda conn, ids, config, client, now=None: {})
+    rows = [{"key": "k1", "title": "CVE-2026-1111: thing", "link": ""}]
+    results = {"k1": TriageResult(impact=5, kind="cve",
+                                  cve_ids=["CVE-2026-1111"])}
+    config = make_config(enrichment={"nvd_enabled": False})
+    stage = report._build_cve_stage(
+        conn, rows, results, PolicyResult(), config,
+        datetime.now(timezone.utc),
+    )
+    assert stage.floor_verdict.publish_keys == ["k1"]
+    assert stage.floor_verdict.hold_keys == []
+    assert "CVE-2026-1111" in stage.roundup
