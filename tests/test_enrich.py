@@ -569,11 +569,12 @@ def test_search_results_are_screened(tmp_path):
 
 def test_candidate_urls_reject_bad_schemes():
     """valid_url admits any candidate, so a javascript: URI must never enter
-    the list the model picks from."""
-    urls = enrich._safe_candidates(
-        ["https://ok.example/a", "javascript:alert(1)", "data:text/html,<script>"]
-    )
-    assert urls == ["https://ok.example/a"]
+    the pool the model picks from — CandidatePool.admissible enforces the
+    http(s) scheme check that _safe_candidates used to."""
+    pool = enrich.CandidatePool(paywalled_domains=[], published=set())
+    for url in ["https://ok.example/a", "javascript:alert(1)", "data:text/html,<script>"]:
+        pool.add(url)
+    assert pool.urls == ["https://ok.example/a"]
 
 
 def test_fetch_readable_shipped_safeprompt_weight_keeps_legit_advisory(
@@ -848,3 +849,35 @@ def test_candidate_pool_admission_rules():
     assert pool.urls == ["https://vendor.test/advisory"]
     assert "https://vendor.test/advisory" in pool
     assert "https://seen.test/old" not in pool
+
+
+def test_build_enrichment_rejects_minted_urls_at_stage_level(tmp_path):
+    pool = enrich.CandidatePool(paywalled_domains=[], published=set())
+    pool.add("https://real.test/a")
+    material = enrich.Material(
+        pool=pool, results=[], pages=[], page_dates={}, attributions=[]
+    )
+    parsed = {
+        "headline": "H", "tldr": "T", "bullets": ["b"],
+        "best_coverage_url": "https://real.test/a",
+        "original_source_url": "https://minted.test/never-seen",
+    }
+    client = _client_returning("<p>x</p>")
+    result = enrich._build_enrichment(
+        parsed, material, _cluster(), _config(tmp_path), client,
+        enrich.EnrichTelemetry(),
+    )
+    assert result.best_coverage_url == "https://real.test/a"
+    assert result.original_source_url is None
+
+
+def test_build_enrichment_requires_string_headline_and_tldr(tmp_path):
+    pool = enrich.CandidatePool(paywalled_domains=[], published=set())
+    material = enrich.Material(
+        pool=pool, results=[], pages=[], page_dates={}, attributions=[]
+    )
+    client = _client_returning("<p>x</p>")
+    assert enrich._build_enrichment(
+        {"headline": 7, "tldr": "T"}, material, _cluster(), _config(tmp_path),
+        client, enrich.EnrichTelemetry(),
+    ) is None

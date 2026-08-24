@@ -303,6 +303,16 @@ class CandidatePool:
 
 
 @dataclass
+class Material:
+    """Everything one story's enrichment gathered before the LLM call."""
+    pool: CandidatePool
+    results: list[websearch.SearchResult]
+    pages: list[tuple[str, str]]          # (url, readable text)
+    page_dates: dict[str, datetime]       # normalized url -> published
+    attributions: list[sourcing.SourceCandidate]
+
+
+@dataclass
 class Enrichment:
     headline: str
     tldr: str
@@ -356,13 +366,6 @@ def screened_results(
     return kept
 
 
-def _safe_candidates(urls: list[str]) -> list[str]:
-    """valid_url admits any member of the candidate list, so a non-http scheme
-    must never enter it — the same hard check observations get
-    (heuristics.py:121-128)."""
-    return [u for u in urls if u.lower().startswith(("http://", "https://"))]
-
-
 def _cluster_reference_date(cluster: Cluster) -> datetime | None:
     """Anchor for "old": the freshest thing that actually entered the feed for
     this cluster — max parseable row `published`, else max `first_seen`."""
@@ -409,6 +412,161 @@ def _gate_recency(
     return url
 
 
+def _gather_material(
+    cluster: Cluster, config: Config, client: httpx.Client,
+    published: set[str], telemetry: EnrichTelemetry,
+) -> Material:
+    """Search, screen, seed the candidate pool, fetch pages, harvest
+    citations. Network and screening live here; everything after is
+    deterministic."""
+    query = cluster.label.replace("-", " ")
+    if cluster.cve_ids:
+        query += " " + " ".join(cluster.cve_ids)
+    results = screened_results(
+        websearch.strip_paywalled(
+            websearch.search(query, client), config.paywalled_domains
+        ),
+        config, telemetry,
+    )
+    pool = CandidatePool(
+        paywalled_domains=config.paywalled_domains, published=published
+    )
+    for url in _candidate_urls(cluster, results):
+        pool.add(url)
+
+    max_fetches = config.enrichment.max_fetches_per_story
+    pages: list[tuple[str, str]] = []
+    page_dates: dict[str, datetime] = {}
+    attributions: list[sourcing.SourceCandidate] = []
+    result_urls = {r.url for r in results}
+    # Snapshot the fetch order up front: pages can reveal further citation
+    # links (e.g. vendor advisories) that become *choosable* mid-loop, but
+    # never fetched themselves.
+    for url in [r.url for r in results] + [
+        u for u in pool.urls if u not in result_urls
+    ]:
+        if len(pages) >= max_fetches:
+            break
+        page = fetch_readable(url, client, config, telemetry)
+        if not page:
+            continue
+        pages.append((url, page.text))
+        if page.published:
+            page_dates[_normalize(url)] = page.published
+        for candidate in sourcing.source_candidates(url, page.links):
+            if pool.admissible(candidate.url) and candidate.url not in {
+                a.url for a in attributions
+            }:
+                attributions.append(candidate)
+        for found in extract_urls(page.text) + [l.url for l in page.links]:
+            pool.add(found)
+
+    # Attributed links are candidates in their own right: the model may only
+    # choose URLs from the pool.
+    for candidate in attributions:
+        pool.add(candidate.url)
+    return Material(pool=pool, results=results, pages=pages,
+                    page_dates=page_dates, attributions=attributions)
+
+
+def _build_prompt(cluster: Cluster, material: Material, config: Config):
+    material_parts = [
+        f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
+        for row in cluster.rows
+    ]
+    material_parts += [
+        f"[search result] {r.title} ({r.url}): {r.snippet}"
+        for r in material.results
+    ]
+    material_parts += [
+        f"[fetched page {url}]\n{text}" for url, text in material.pages
+    ]
+    attribution_lines = "\n".join(
+        f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
+        + (f"\n  names: {c.entity}" if c.corroborated else "")
+        for c in material.attributions
+    ) or "(none)"
+    template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
+    return build_envelope(
+        template,
+        {
+            "label": cluster.label,
+            "cve_ids": ", ".join(cluster.cve_ids) or "none",
+            "candidate_urls": "\n".join(material.pool.urls) or "(none)",
+            "attributions": attribution_lines,
+            "material": "\n\n".join(material_parts),
+        },
+        untrusted={"material", "attributions"},
+    )
+
+
+def _build_enrichment(
+    parsed: dict, material: Material, cluster: Cluster, config: Config,
+    client: httpx.Client, telemetry: EnrichTelemetry,
+) -> Enrichment | None:
+    """Validate the model's verdict against the pool and gates. Deterministic;
+    raises on programming errors instead of masking them as fallbacks."""
+    def valid_url(value) -> str | None:
+        return value if isinstance(value, str) and value in material.pool else None
+
+    headline = parsed.get("headline")
+    tldr = parsed.get("tldr")
+    if not isinstance(headline, str) or not isinstance(tldr, str):
+        return None
+    raw_bullets = parsed.get("bullets")
+    bullets = [
+        b.strip() for b in (raw_bullets if isinstance(raw_bullets, list) else [])
+        if isinstance(b, str) and b.strip()
+    ]
+
+    coverage = valid_url(parsed.get("best_coverage_url"))
+    original = valid_url(parsed.get("original_source_url"))
+    # A "source" on the same site as the coverage is the outlet citing
+    # itself, not a primary document.
+    if original and coverage and sourcing.same_site(original, coverage):
+        original = None
+    # The model declined but the article named a source outright: take it.
+    # Only a domain match qualifies — a path-only match is too loose to
+    # publish unreviewed (it fires on a vendor's name in a rival's slug).
+    if original is None:
+        for candidate in material.attributions:
+            if candidate.domain_match and not (
+                coverage and sourcing.same_site(candidate.url, coverage)
+            ):
+                original = candidate.url
+                break
+    page_links = [l for _, text in material.pages for l in extract_urls(text)]
+    if original:
+        original = sourcing.rewrite_url(original, page_links)
+
+    # Recency gate — the single choke point, mirroring the same-site check:
+    # a month-old canonical page picked as the source/coverage is dropped so
+    # a fresh story doesn't re-publish old news under old links.
+    reference = _cluster_reference_date(cluster)
+    max_age = config.enrichment.max_source_age_days
+    original = _gate_recency(
+        original, material.page_dates, client, config, reference, max_age,
+        telemetry)
+    coverage = _gate_recency(
+        coverage, material.page_dates, client, config, reference, max_age,
+        telemetry)
+
+    # Both pools are already paywall-filtered; recording them is free —
+    # discovery pays for no extra network calls.
+    sightings = [Sighting(url=r.url, origin="result") for r in material.results]
+    sightings += [
+        Sighting(url=c.url, origin="citation") for c in material.attributions
+    ]
+    return Enrichment(
+        headline=headline.strip(),
+        tldr=tldr.strip(),
+        bullets=bullets,
+        best_coverage_url=coverage,
+        original_source_url=original,
+        sightings=sightings,
+    )
+
+
 def enrich_cluster(
     cluster: Cluster, config: Config, client: httpx.Client,
     published: set[str] | None = None,
@@ -416,143 +574,14 @@ def enrich_cluster(
 ) -> Enrichment | None:
     telemetry = telemetry if telemetry is not None else EnrichTelemetry()
     try:
-        query = cluster.label.replace("-", " ")
-        if cluster.cve_ids:
-            query += " " + " ".join(cluster.cve_ids)
-        results = screened_results(
-            websearch.strip_paywalled(
-                websearch.search(query, client), config.paywalled_domains
-            ),
-            config, telemetry,
-        )
-        # A URL an earlier digest already linked is not a candidate. valid_url()
-        # requires list membership, so dropping it here makes it unpickable.
-        published = published or set()
-        candidates = _safe_candidates([
-            u for u in _candidate_urls(cluster, results)
-            if not websearch.is_paywalled(u, config.paywalled_domains)
-            and _normalize(u) not in published
-        ])
-
-        max_fetches = config.enrichment.max_fetches_per_story
-        pages: list[tuple[str, str]] = []
-        page_dates: dict[str, datetime] = {}
-        attributions: list[sourcing.SourceCandidate] = []
-        for url in [r.url for r in results] + [
-            u for u in candidates if u not in {r.url for r in results}
-        ]:
-            if len(pages) >= max_fetches:
-                break
-            page = fetch_readable(url, client, config, telemetry)
-            if page:
-                pages.append((url, page.text))
-                if page.published:
-                    page_dates[_normalize(url)] = page.published
-                for candidate in sourcing.source_candidates(url, page.links):
-                    if websearch.is_paywalled(candidate.url, config.paywalled_domains):
-                        continue
-                    if _normalize(candidate.url) in published:
-                        continue
-                    if candidate.url not in {a.url for a in attributions}:
-                        attributions.append(candidate)
-                # pages can reveal further citation links (e.g. vendor advisories)
-                for found in extract_urls(page.text) + [l.url for l in page.links]:
-                    if (found not in candidates
-                            and _safe_candidates([found])
-                            and not websearch.is_paywalled(found, config.paywalled_domains)
-                            and _normalize(found) not in published):
-                        candidates.append(found)
-
-        # Attributed links are candidates in their own right: the model may only
-        # choose URLs from this list.
-        for candidate in attributions:
-            if candidate.url not in candidates and _safe_candidates([candidate.url]):
-                candidates.append(candidate.url)
-
-        material_parts = [
-            f"[feed item — {row['source']}] {row['title']}\n{row['summary']}"
-            for row in cluster.rows
-        ]
-        material_parts += [f"[search result] {r.title} ({r.url}): {r.snippet}" for r in results]
-        material_parts += [f"[fetched page {url}]\n{text}" for url, text in pages]
-
-        attribution_lines = "\n".join(
-            f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
-            + (f"\n  names: {c.entity}" if c.corroborated else "")
-            for c in attributions
-        ) or "(none)"
-
-        template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
-        envelope = build_envelope(
-            template,
-            {
-                "label": cluster.label,
-                "cve_ids": ", ".join(cluster.cve_ids) or "none",
-                "candidate_urls": "\n".join(candidates) or "(none)",
-                "attributions": attribution_lines,
-                "material": "\n\n".join(material_parts),
-            },
-            untrusted={"material", "attributions"},
-        )
-        raw = synthesize(envelope, config, model=config.enrichment.model, max_tokens=1000)
+        material = _gather_material(
+            cluster, config, client, published or set(), telemetry)
+        raw = synthesize(
+            _build_prompt(cluster, material, config), config,
+            model=config.enrichment.model, max_tokens=1000)
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
-
-        def valid_url(value) -> str | None:
-            return value if isinstance(value, str) and value in candidates else None
-
-        headline = parsed.get("headline")
-        tldr = parsed.get("tldr")
-        if not isinstance(headline, str) or not isinstance(tldr, str):
-            return None
-        raw_bullets = parsed.get("bullets")
-        bullets = [
-            b.strip() for b in (raw_bullets if isinstance(raw_bullets, list) else [])
-            if isinstance(b, str) and b.strip()
-        ]
-
-        coverage = valid_url(parsed.get("best_coverage_url"))
-        original = valid_url(parsed.get("original_source_url"))
-        # A "source" on the same site as the coverage is the outlet citing
-        # itself, not a primary document.
-        if original and coverage and sourcing.same_site(original, coverage):
-            original = None
-        # The model declined but the article named a source outright: take it.
-        # Only a domain match qualifies — a path-only match is too loose to
-        # publish unreviewed (it fires on a vendor's name in a rival's slug).
-        if original is None:
-            for candidate in attributions:
-                if candidate.domain_match and not (
-                    coverage and sourcing.same_site(candidate.url, coverage)
-                ):
-                    original = candidate.url
-                    break
-        page_links = [l for _, text in pages for l in extract_urls(text)]
-        if original:
-            original = sourcing.rewrite_url(original, page_links)
-
-        # Recency gate — the single choke point, mirroring the same-site check:
-        # a month-old canonical page picked as the source/coverage is dropped so
-        # a fresh story doesn't re-publish old news under old links.
-        reference = _cluster_reference_date(cluster)
-        max_age = config.enrichment.max_source_age_days
-        original = _gate_recency(
-            original, page_dates, client, config, reference, max_age, telemetry)
-        coverage = _gate_recency(
-            coverage, page_dates, client, config, reference, max_age, telemetry)
-
-        # Both pools are already paywall-filtered above; recording them is
-        # free — discovery pays for no extra network calls.
-        sightings = [Sighting(url=r.url, origin="result") for r in results]
-        sightings += [Sighting(url=c.url, origin="citation") for c in attributions]
-
-        return Enrichment(
-            headline=headline.strip(),
-            tldr=tldr.strip(),
-            bullets=bullets,
-            best_coverage_url=coverage,
-            original_source_url=original,
-            sightings=sightings,
-        )
+        return _build_enrichment(
+            parsed, material, cluster, config, client, telemetry)
     except Exception as e:
         print(f"enrich: {cluster.label} failed ({e}); falling back")
         return None
