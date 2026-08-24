@@ -176,20 +176,19 @@ def test_require_env(monkeypatch):
 def test_v03_defaults(tmp_path):
     write(tmp_path, "config.yaml", VALID_CONFIG)
     config = load_config(tmp_path)
-    assert config.triage["enabled"] is True
-    assert config.triage["batch_size"] == 50
-    assert config.triage["noise_warn_rate"] == 0.3
-    assert config.triage["noise_warn_min_items"] == 10
-    assert config.publishing["publish_threshold"] == 7
-    assert config.publishing["discard_threshold"] == 4
-    assert config.publishing["cve_cvss_floor"] == 6.0
-    assert config.enrichment["enabled"] is True
-    assert config.enrichment["max_stories"] == 8
-    assert config.enrichment["max_fetches_per_story"] == 5
-    assert config.enrichment["nvd_enabled"] is True
-    assert config.enrichment["nvd_max_per_run"] == 50
-    assert config.enrichment["nvd_null_retry_hours"] == 24
-    assert config.enrichment["nvd_deadline_seconds"] == 300
+    assert config.triage.enabled is True
+    assert config.triage.batch_size == 50
+    assert config.triage.noise_warn_rate == 0.3
+    assert config.triage.noise_warn_min_items == 10
+    assert config.publishing.publish_threshold == 7
+    assert config.publishing.discard_threshold == 4
+    assert config.publishing.cve_cvss_floor == 6.0
+    assert config.enrichment.enabled is True
+    assert config.enrichment.max_fetches_per_story == 5
+    assert config.enrichment.nvd_enabled is True
+    assert config.enrichment.nvd_max_per_run == 50
+    assert config.enrichment.nvd_null_retry_hours == 24
+    assert config.enrichment.nvd_deadline_seconds == 300
     assert config.stories_retention_days == 7
     assert "nytimes.com" in config.paywalled_domains
 
@@ -202,9 +201,15 @@ def test_v03_overrides(tmp_path):
         + "publishing:\n  publish_threshold: 5\npaywalled_domains:\n  - example.com\n",
     )
     config = load_config(tmp_path)
-    assert config.publishing["publish_threshold"] == 5
-    assert config.publishing["discard_threshold"] == 4  # merged, not replaced
+    assert config.publishing.publish_threshold == 5
+    assert config.publishing.discard_threshold == 4  # merged, not replaced
     assert config.paywalled_domains == ["example.com"]
+
+
+def test_unknown_section_key_is_a_config_error(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG + "publishing:\n  publish_treshold: 5\n")
+    with pytest.raises(ConfigError, match="publish_treshold"):
+        load_config(tmp_path)
 
 
 def test_repo_sources_yaml_loads(tmp_path):

@@ -159,9 +159,20 @@ class Config:
     # Ingestion screening. {"enabled": True, "heuristics": {...},
     # "safeprompt": {...}} — see _DEFAULT_SCREEN in config.py.
     screen: dict = field(default_factory=dict)
-    # v0.3 triage/publishing/enrichment; see _DEFAULT_* in config.py.
-    triage: dict = field(default_factory=dict)
-    publishing: dict = field(default_factory=dict)
-    enrichment: dict = field(default_factory=dict)
+    # v0.3 triage/publishing/enrichment; defaults live on the dataclasses above.
+    # Accepts a plain dict at construction (YAML block, test literal) and
+    # coerces it in __post_init__; after construction these are always the
+    # typed objects.
+    triage: TriageConfig = field(default_factory=TriageConfig)
+    publishing: PublishingConfig = field(default_factory=PublishingConfig)
+    enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
     paywalled_domains: list[str] = field(default_factory=list)
     stories_retention_days: int = 7
+
+    def __post_init__(self) -> None:
+        if isinstance(self.triage, dict):
+            self.triage = TriageConfig.from_dict(self.triage)
+        if isinstance(self.publishing, dict):
+            self.publishing = PublishingConfig.from_dict(self.publishing)
+        if isinstance(self.enrichment, dict):
+            self.enrichment = EnrichmentConfig.from_dict(self.enrichment)

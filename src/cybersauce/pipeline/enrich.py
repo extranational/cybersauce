@@ -388,7 +388,7 @@ def enrich_cluster(
             and _normalize(u) not in published
         ])
 
-        max_fetches = int(config.enrichment.get("max_fetches_per_story", 5))
+        max_fetches = config.enrichment.max_fetches_per_story
         pages: list[tuple[str, str]] = []
         page_dates: dict[str, datetime] = {}
         attributions: list[sourcing.SourceCandidate] = []
@@ -448,7 +448,7 @@ def enrich_cluster(
             },
             untrusted={"material", "attributions"},
         )
-        raw = synthesize(envelope, config, model=config.enrichment.get("model"), max_tokens=1000)
+        raw = synthesize(envelope, config, model=config.enrichment.model, max_tokens=1000)
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
 
         def valid_url(value) -> str | None:
@@ -488,7 +488,7 @@ def enrich_cluster(
         # a month-old canonical page picked as the source/coverage is dropped so
         # a fresh story doesn't re-publish old news under old links.
         reference = _cluster_reference_date(cluster)
-        max_age = int(config.enrichment.get("max_source_age_days", 14))
+        max_age = config.enrichment.max_source_age_days
         original = _gate_recency(original, page_dates, client, config, reference, max_age)
         coverage = _gate_recency(coverage, page_dates, client, config, reference, max_age)
 
@@ -522,9 +522,9 @@ def enrich_clusters(
 ) -> dict[str, Enrichment]:
     FETCH_FAILURES.clear()
     SCREEN_DROPS.clear()
-    if not config.enrichment.get("enabled", True):
+    if not config.enrichment.enabled:
         return {}
-    per_section = int(config.enrichment.get("max_stories_per_section", 3))
+    per_section = config.enrichment.max_stories_per_section
     taken: dict[str, int] = {}
     out: dict[str, Enrichment] = {}
     deadline = float(

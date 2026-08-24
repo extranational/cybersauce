@@ -176,9 +176,9 @@ def run_triage(
     if now is None:
         now = datetime.now(timezone.utc)
     template = (config.root / "prompts" / "triage.md").read_text(encoding="utf-8")
-    batch_size = int(config.triage.get("batch_size", 50))
-    index_max = int(config.triage.get("story_index_max", 60))
-    model = config.triage.get("model")
+    batch_size = config.triage.batch_size
+    index_max = config.triage.story_index_max
+    model = config.triage.model
     results: dict[str, TriageResult] = {}
 
     for start in range(0, len(rows), batch_size):

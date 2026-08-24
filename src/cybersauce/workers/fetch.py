@@ -75,8 +75,8 @@ def health_table(
             status = f"{summary.counts.get(source.name, 0)} items"
         if noise_rates and source.name in noise_rates:
             total, noise = noise_rates[source.name]
-            warn_rate = float(config.triage.get("noise_warn_rate", 0.3))
-            warn_min = int(config.triage.get("noise_warn_min_items", 10))
+            warn_rate = config.triage.noise_warn_rate
+            warn_min = config.triage.noise_warn_min_items
             if total >= warn_min and total and noise / total >= warn_rate:
                 status += f"   NOISY ({noise}/{total} = {noise * 100 // total}% off-topic, 7d)"
         lines.append(f"{source.name:45s} {status}")

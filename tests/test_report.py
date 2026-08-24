@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from cybersauce import screen, store
-from cybersauce.models import Config, Item
+from cybersauce.models import Config, EnrichmentConfig, Item
 from cybersauce.pipeline import cve as cve_mod
 from cybersauce.pipeline import enrich as enrich_mod
 from cybersauce.pipeline import stories as stories_mod
@@ -742,7 +742,7 @@ def test_published_url_not_relinked_across_runs(pipeline_env, monkeypatch):
 
 
 def _enable_enrichment(config):
-    config.enrichment = {"enabled": True, "max_fetches_per_story": 1}
+    config.enrichment = EnrichmentConfig(max_fetches_per_story=1)
     return config
 
 

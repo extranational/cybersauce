@@ -18,8 +18,8 @@ class PolicyResult:
 
 
 def partition(clusters: list[Cluster], config: Config) -> PolicyResult:
-    publish_at = int(config.publishing.get("publish_threshold", 7))
-    discard_below = int(config.publishing.get("discard_threshold", 4))
+    publish_at = config.publishing.publish_threshold
+    discard_below = config.publishing.discard_threshold
     result = PolicyResult()
     for cluster in clusters:
         if cluster.is_duplicate and not cluster.is_update:

@@ -1,10 +1,12 @@
 """Enrichment: page fetching with transient screening, URL extraction."""
+import dataclasses
 import json
 from datetime import datetime, timezone
 
 import httpx
 import pytest
 
+from cybersauce.models import EnrichmentConfig
 from cybersauce.pipeline import enrich
 from cybersauce.pipeline.triage import Cluster
 
@@ -98,7 +100,7 @@ def _cluster():
 
 def _enrich_config(tmp_path):
     cfg = _config(tmp_path)
-    cfg.enrichment = {"enabled": True, "max_stories": 8, "max_fetches_per_story": 5}
+    cfg.enrichment = EnrichmentConfig(max_fetches_per_story=5)
     cfg.paywalled_domains = ["nytimes.com"]
     (tmp_path / "prompts").mkdir(exist_ok=True)
     import shutil, pathlib
@@ -158,7 +160,7 @@ def test_enrich_clusters_caps_per_section(tmp_path, monkeypatch):
                                  best_coverage_url=None, original_source_url=None)
     monkeypatch.setattr(enrich, "enrich_cluster", fake_enrich)
     cfg = _enrich_config(tmp_path)
-    cfg.enrichment["max_stories_per_section"] = 2
+    cfg.enrichment = dataclasses.replace(cfg.enrichment, max_stories_per_section=2)
     breaches = [Cluster(label=f"b{i}", impact=9 - i, kind="breach", cve_ids=[],
                         keys=[], rows=[]) for i in range(4)]
     research = [Cluster(label="r0", impact=5, kind="research", cve_ids=[],

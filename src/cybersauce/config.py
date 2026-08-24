@@ -64,30 +64,6 @@ _DEFAULT_SCREEN = {
     },
 }
 
-_DEFAULT_TRIAGE = {
-    "enabled": True,
-    "batch_size": 50,
-    "noise_warn_rate": 0.3,
-    "noise_warn_min_items": 10,
-}
-
-_DEFAULT_PUBLISHING = {
-    "publish_threshold": 7,
-    "discard_threshold": 4,
-    "cve_cvss_floor": 6.0,
-}
-
-_DEFAULT_ENRICHMENT = {
-    "enabled": True,
-    "max_stories": 8,
-    "max_fetches_per_story": 5,
-    "max_source_age_days": 14,
-    "nvd_enabled": True,
-    "nvd_max_per_run": 50,
-    "nvd_null_retry_hours": 24,
-    "nvd_deadline_seconds": 300,
-}
-
 _DEFAULT_PAYWALLED = [
     "nytimes.com",
     "wsj.com",
@@ -126,33 +102,33 @@ def load_config(root: Path) -> Config:
         else:
             screen_cfg[name] = block
 
-    triage = {**_DEFAULT_TRIAGE, **(data.get("triage") or {})}
-    publishing = {**_DEFAULT_PUBLISHING, **(data.get("publishing") or {})}
-    enrichment = {**_DEFAULT_ENRICHMENT, **(data.get("enrichment") or {})}
     paywalled = data.get("paywalled_domains")
     paywalled = list(paywalled) if paywalled is not None else list(_DEFAULT_PAYWALLED)
 
-    return Config(
-        root=root,
-        slack_channel=data["slack_channel"],
-        model=data["model"],
-        base_url=data["base_url"],
-        lookback_hours=int(data["lookback_hours"]),
-        timezone=data["timezone"],
-        nitter_enabled=bool(data["nitter_enabled"]),
-        nitter_instances=list(data["nitter_instances"]),
-        report_freshness_hours=int(data.get("report_freshness_hours", 48)),
-        items_retention_days=int(data.get("items_retention_days", 90)),
-        discovery=discovery,
-        curation=curation,
-        mdx=dict(data.get("mdx") or {}),
-        screen=screen_cfg,
-        triage=triage,
-        publishing=publishing,
-        enrichment=enrichment,
-        paywalled_domains=paywalled,
-        stories_retention_days=int(data.get("stories_retention_days", 7)),
-    )
+    try:
+        return Config(
+            root=root,
+            slack_channel=data["slack_channel"],
+            model=data["model"],
+            base_url=data["base_url"],
+            lookback_hours=int(data["lookback_hours"]),
+            timezone=data["timezone"],
+            nitter_enabled=bool(data["nitter_enabled"]),
+            nitter_instances=list(data["nitter_instances"]),
+            report_freshness_hours=int(data.get("report_freshness_hours", 48)),
+            items_retention_days=int(data.get("items_retention_days", 90)),
+            discovery=discovery,
+            curation=curation,
+            mdx=dict(data.get("mdx") or {}),
+            screen=screen_cfg,
+            triage=data.get("triage") or {},
+            publishing=data.get("publishing") or {},
+            enrichment=data.get("enrichment") or {},
+            paywalled_domains=paywalled,
+            stories_retention_days=int(data.get("stories_retention_days", 7)),
+        )
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
 
 
 def load_sources(root: Path, conn: sqlite3.Connection | None = None) -> list[Source]:

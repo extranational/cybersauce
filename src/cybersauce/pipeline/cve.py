@@ -103,10 +103,10 @@ def lookup(
     the returned map, which the CVSS floor gate already treats as held."""
     out: dict[str, CveInfo] = {}
     now = now or datetime.now(timezone.utc)
-    budget = int(config.enrichment.get("nvd_max_per_run", 50))
-    enabled = bool(config.enrichment.get("nvd_enabled", True))
-    null_retry_hours = int(config.enrichment.get("nvd_null_retry_hours", 24))
-    deadline_seconds = float(config.enrichment.get("nvd_deadline_seconds", 300))
+    budget = config.enrichment.nvd_max_per_run
+    enabled = config.enrichment.nvd_enabled
+    null_retry_hours = config.enrichment.nvd_null_retry_hours
+    deadline_seconds = config.enrichment.nvd_deadline_seconds
     start = time.monotonic()
     api_key = os.environ.get("NVD_API_KEY", "").strip()
     headers = {"apiKey": api_key} if api_key else {}

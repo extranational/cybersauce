@@ -1,4 +1,5 @@
 """Triage: title sanitization, LLM response parsing, malformed-output defaults."""
+import dataclasses
 import json
 from datetime import datetime, timezone
 
@@ -183,7 +184,7 @@ def test_run_triage_caps_candidate_index(monkeypatch):
     # 50 stories that all share the token "ivanti" with row k1
     index = [_story(f"ivanti-epmm-variant-{i}") for i in range(50)]
     config = _config()
-    config.triage["story_index_max"] = 5
+    config.triage = dataclasses.replace(config.triage, story_index_max=5)
     triage.run_triage(_rows(), index, config)
     sent = sum(1 for i in range(50) if f"ivanti-epmm-variant-{i}" in captured["envelope"])
     assert sent == 5

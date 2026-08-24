@@ -138,7 +138,7 @@ def _run_locked(
     story_rows = store.story_index(conn)
     untriaged = set(store.untriaged_keys(conn, [r["key"] for r in rows]))
     results: dict[str, triage.TriageResult] = {}
-    if config.triage.get("enabled", True) and untriaged:
+    if config.triage.enabled and untriaged:
         try:
             fresh = triage.run_triage(
                 [r for r in rows if r["key"] in untriaged], story_rows, config
@@ -168,9 +168,9 @@ def _run_locked(
     # same story republishes hours later under a slightly reworded label.
     # Matching on the label and the published headline catches that drift.
     thresholds = stories.Thresholds(
-        narrative=float(config.triage.get("duplicate_similarity", 0.5)),
-        mixed=float(config.triage.get("duplicate_similarity_mixed", 0.6)),
-        cve_overlap=float(config.triage.get("duplicate_cve_overlap", 0.5)),
+        narrative=config.triage.duplicate_similarity,
+        mixed=config.triage.duplicate_similarity_mixed,
+        cve_overlap=config.triage.duplicate_cve_overlap,
     )
     by_fingerprint = {r["fingerprint"]: r for r in story_rows}
     # label -> fingerprint of the story this cluster re-covers, so a repeat is
@@ -190,10 +190,8 @@ def _run_locked(
         # An update is a bounded exception to suppression, not a way around it.
         if cluster.is_update and not stories.update_allowed(
             by_fingerprint.get(fp) if fp else None, now,
-            cooldown_hours=float(config.triage.get(
-                "update_cooldown_hours", stories.UPDATE_COOLDOWN_HOURS)),
-            max_reports=int(config.triage.get(
-                "update_max_reports", stories.UPDATE_MAX_REPORTS)),
+            cooldown_hours=config.triage.update_cooldown_hours,
+            max_reports=config.triage.update_max_reports,
         ):
             cluster.is_update = False
 
@@ -257,10 +255,8 @@ def _run_locked(
         fp, keep_as_update = stories.recover_verdict(
             cluster, enrichment, story_rows, thresholds, sightings_index,
             by_fingerprint, now,
-            cooldown_hours=float(config.triage.get(
-                "update_cooldown_hours", stories.UPDATE_COOLDOWN_HOURS)),
-            max_reports=int(config.triage.get(
-                "update_max_reports", stories.UPDATE_MAX_REPORTS)),
+            cooldown_hours=config.triage.update_cooldown_hours,
+            max_reports=config.triage.update_max_reports,
         )
         if not fp:
             continue
@@ -281,11 +277,8 @@ def _run_locked(
     with httpx.Client() as nvd_client:
         cvss_map = cve.lookup(conn, all_ids, config, nvd_client, now=now)
     # nvd_enabled: false disables the gate rather than emptying the section.
-    try:
-        floor = float(config.publishing.get("cve_cvss_floor", 6.0))
-    except (TypeError, ValueError):
-        floor = 6.0
-    if not config.enrichment.get("nvd_enabled", True):
+    floor = config.publishing.cve_cvss_floor
+    if not config.enrichment.nvd_enabled:
         floor = None
     floor_verdict = cve.apply_floor(cve_rows, results, cvss_map, floor)
     if not dry_run:
@@ -344,7 +337,7 @@ def _run_locked(
     # again — computing this before a run that ends up not rendering would
     # discard the backfill for good, not just defer it.
     backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
-    if not dry_run and config.enrichment.get("enabled", True):
+    if not dry_run and config.enrichment.enabled:
         with httpx.Client(follow_redirects=True,
                           headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
             for cluster in verdict.duplicates:
