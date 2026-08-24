@@ -73,6 +73,74 @@ def _suppress_recovered(cluster, fp, enrichment, block_candidates, conn):
     return None
 
 
+def _apply_recoverage_backstop(
+    conn: sqlite3.Connection, config: Config, block_candidates: list,
+    enrichments: dict, matched: dict, story_rows: list, thresholds,
+    by_fingerprint: dict, sightings_index: dict, now: datetime,
+) -> tuple[set[str], list[tuple[str, str, str]]]:
+    """Post-enrichment re-coverage backstop (2-C). The pre-enrichment label
+    match only had the drifted cluster slug to go on; the real headline and
+    the chosen canonical URL catch a month-old repost that slipped past it,
+    routed through the same update gate so a permitted material update still
+    posts. Returns (keys to mark duplicate, source backfills for matched
+    stories that still lack one); mutates block_candidates and matched."""
+    from cybersauce.pipeline import stories
+
+    recovered_keys: set[str] = set()
+    recovered_backfills: list[tuple[str, str, str]] = []
+    for cluster in list(block_candidates):
+        enrichment = enrichments.get(cluster.label)
+        if enrichment is None or cluster.label in matched:
+            continue
+        fp, keep_as_update = stories.recover_verdict(
+            cluster, enrichment, story_rows, thresholds, sightings_index,
+            by_fingerprint, now,
+            cooldown_hours=config.triage.update_cooldown_hours,
+            max_reports=config.triage.update_max_reports,
+        )
+        if not fp:
+            continue
+        matched[cluster.label] = fp
+        cluster.is_duplicate = True
+        if keep_as_update:
+            continue  # permitted material update: keep it, recorded under fp
+        recovered_keys.update(cluster.keys)
+        backfill = _suppress_recovered(
+            cluster, fp, enrichment, block_candidates, conn)
+        if backfill is not None:
+            recovered_backfills.append(backfill)
+    return recovered_keys, recovered_backfills
+
+
+def _collect_backfills(
+    conn: sqlite3.Connection, config: Config, duplicates: list,
+    matched: dict, published_urls: set, telemetry,
+) -> list[tuple[str, str, str]]:
+    """A suppressed outlet is still worth reading for one thing: a primary
+    document the published story never got. Enrich just that cluster, take
+    the source, and emit a single line instead of republishing the story."""
+    import httpx
+
+    from cybersauce.pipeline import enrich
+
+    backfills: list[tuple[str, str, str]] = []
+    if not config.enrichment.enabled:
+        return backfills
+    with httpx.Client(follow_redirects=True,
+                      headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}
+                      ) as client:
+        for cluster in duplicates:
+            fp = matched.get(cluster.label)
+            if fp is None or store.story_has_source(conn, fp):
+                continue
+            found = enrich.enrich_cluster(
+                cluster, config, client, published_urls, telemetry=telemetry)
+            if found is None or not found.original_source_url:
+                continue
+            backfills.append((fp, found.headline, found.original_source_url))
+    return backfills
+
+
 def _load_rows(
     conn: sqlite3.Connection, config: Config, now: datetime, dry_run: bool
 ) -> tuple[list[dict], int]:
@@ -299,8 +367,6 @@ def _run_locked(
     conn: sqlite3.Connection,
     dry_run: bool = False,
 ) -> int:
-    import httpx
-
     from cybersauce.pipeline import cve, enrich, policy, render, stories, triage
 
     now = datetime.now(timezone.utc)
@@ -367,34 +433,10 @@ def _run_locked(
         block_candidates, config, published_urls, telemetry=telemetry)
 
     # -- post-enrichment re-coverage backstop (2-C) -------------------------
-    # The pre-enrichment label match only had the drifted cluster slug to go on.
-    # Now that enrichment has run, the real headline and the chosen canonical
-    # URL let us catch a month-old repost that slipped past it, and route it
-    # through the same update gate so a permitted material update still posts.
     sightings_index = store.sightings_host_index(conn)
-    recovered_keys: set[str] = set()
-    recovered_backfills: list[tuple[str, str, str]] = []
-    for cluster in list(block_candidates):
-        enrichment = enrichments.get(cluster.label)
-        if enrichment is None or cluster.label in matched:
-            continue
-        fp, keep_as_update = stories.recover_verdict(
-            cluster, enrichment, story_rows, thresholds, sightings_index,
-            by_fingerprint, now,
-            cooldown_hours=config.triage.update_cooldown_hours,
-            max_reports=config.triage.update_max_reports,
-        )
-        if not fp:
-            continue
-        matched[cluster.label] = fp
-        cluster.is_duplicate = True
-        if keep_as_update:
-            continue  # permitted material update: keep it, recorded under fp
-        recovered_keys.update(cluster.keys)
-        backfill = _suppress_recovered(
-            cluster, fp, enrichment, block_candidates, conn)
-        if backfill is not None:
-            recovered_backfills.append(backfill)
+    recovered_keys, recovered_backfills = _apply_recoverage_backstop(
+        conn, config, block_candidates, enrichments, matched, story_rows,
+        thresholds, by_fingerprint, sightings_index, now)
     if recovered_keys and not dry_run:
         store.set_disposition(conn, list(recovered_keys), "duplicate")
 
@@ -418,30 +460,18 @@ def _run_locked(
             })
         return EXIT_OK
 
-    # A suppressed outlet is still worth reading for one thing: a primary
-    # document the published story never got. Enrich just that cluster, take
-    # the source, and emit a single line instead of republishing the story.
     # Deferred until after the quiet-period return above: these are live HTTP
     # fetches, and the rows behind a backfill were already marked 'duplicate'
     # earlier in this function, so select_report_rows will never surface them
     # again — computing this before a run that ends up not rendering would
     # discard the backfill for good, not just defer it.
-    backfills: list[tuple[str, str, str]] = []  # (fingerprint, headline, url)
-    if not dry_run and config.enrichment.enabled:
-        with httpx.Client(follow_redirects=True,
-                          headers={"User-Agent": "cybersauce/0.3 (+rss digest bot)"}) as client:
-            for cluster in verdict.duplicates:
-                fp = matched.get(cluster.label)
-                if fp is None or store.story_has_source(conn, fp):
-                    continue
-                found = enrich.enrich_cluster(
-                    cluster, config, client, published_urls, telemetry=telemetry)
-                if found is None or not found.original_source_url:
-                    continue
-                backfills.append((fp, found.headline, found.original_source_url))
-    # The 2-C backstop already enriched its matches, so their primaries attach
-    # here without a second fetch — the enrichment that found them passed 2-A.
+    backfills: list[tuple[str, str, str]] = []
     if not dry_run:
+        backfills = _collect_backfills(
+            conn, config, verdict.duplicates, matched, published_urls,
+            telemetry)
+        # The 2-C backstop already enriched its matches, so their primaries
+        # attach here without a second fetch.
         backfills.extend(recovered_backfills)
 
     # -- render + assemble --------------------------------------------------
