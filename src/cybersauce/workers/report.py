@@ -72,6 +72,70 @@ def _suppress_recovered(cluster, fp, enrichment, block_candidates, conn):
     return None
 
 
+def _load_rows(
+    conn: sqlite3.Connection, config: Config, now: datetime, dry_run: bool
+) -> tuple[list[dict], int]:
+    """This run's batch: vetted+pending rows in the freshness window as
+    mutable dicts, plus the expired count. Title hygiene is applied here and
+    persisted (so it never re-runs) — sqlite3.Row is immutable, and writing
+    the clean title only to the database left the rest of this run using the
+    placeholder while the item was already reported by the next one."""
+    from cybersauce.pipeline import triage
+
+    rows_ro, expired = store.select_report_rows(
+        conn, config.report_freshness_hours, now=now, expire=not dry_run
+    )
+    rows = [dict(row) for row in rows_ro]
+    for row in rows:
+        clean = triage.sanitize_title(
+            row["title"], row["summary"] or "", row["link"])
+        if clean == row["title"]:
+            continue
+        row["title"] = clean
+        if not dry_run:
+            with conn:
+                conn.execute(
+                    "UPDATE items SET title=? WHERE key=?", (clean, row["key"])
+                )
+    return rows, expired
+
+
+def _triage_rows(
+    conn: sqlite3.Connection, rows: list[dict], story_rows: list,
+    config: Config, dry_run: bool,
+) -> dict:
+    """Triage results for every row: one LLM pass over untriaged rows
+    (persisted unless dry_run), previously triaged rows rehydrated from their
+    columns. Raises ConfigError; the caller maps it to EXIT_CONFIG."""
+    from cybersauce.pipeline import triage
+
+    untriaged = set(store.untriaged_keys(conn, [r["key"] for r in rows]))
+    results: dict[str, triage.TriageResult] = {}
+    if config.triage.enabled and untriaged:
+        fresh = triage.run_triage(
+            [r for r in rows if r["key"] in untriaged], story_rows, config
+        )
+        if not dry_run:
+            for key, tr in fresh.items():
+                store.set_triage(
+                    conn, key, tr.impact, tr.cve_ids, tr.cluster, tr.kind,
+                    json.dumps(tr.__dict__),
+                )
+        results.update(fresh)
+    for row in rows:  # previously triaged rows come back from their columns
+        if row["key"] not in results and row["impact"] is not None:
+            stored = json.loads(row["triage_json"] or "{}")
+            results[row["key"]] = (
+                triage.TriageResult(**stored) if stored
+                else triage.TriageResult(
+                    impact=row["impact"], cve_ids=json.loads(row["cve_ids"]),
+                    cluster=row["cluster"] or row["title"],
+                    kind=row["kind"] or "research",
+                )
+            )
+    return results
+
+
 def run(
     sources: list[Source],
     config: Config,
@@ -100,9 +164,7 @@ def _run_locked(
     now = datetime.now(timezone.utc)
     cve_expired_unscored = store.count_expiring_cve(
         conn, config.report_freshness_hours, now)
-    rows, expired = store.select_report_rows(
-        conn, config.report_freshness_hours, now=now, expire=not dry_run
-    )
+    rows, expired = _load_rows(conn, config, now, dry_run)
     if expired:
         print(f"expired {expired} stale pending item(s)")
 
@@ -115,47 +177,13 @@ def _run_locked(
             })
         return EXIT_OK
 
-    # -- title hygiene (persisted so it never re-runs) ----------------------
-    # sqlite3.Row is immutable, so the cleaned title has to land on a mutable
-    # copy: writing it only to the database left triage, clustering and the
-    # digest using the placeholder for the rest of this run, and by the next
-    # run the item was already reported.
-    rows = [dict(row) for row in rows]
-    for row in rows:
-        clean = triage.sanitize_title(row["title"], row["summary"] or "", row["link"])
-        if clean == row["title"]:
-            continue
-        row["title"] = clean
-        if not dry_run:
-            with conn:
-                conn.execute("UPDATE items SET title=? WHERE key=?", (clean, row["key"]))
-
     # -- triage (persisted; only untriaged rows pay for an LLM call) --------
     story_rows = store.story_index(conn)
-    untriaged = set(store.untriaged_keys(conn, [r["key"] for r in rows]))
-    results: dict[str, triage.TriageResult] = {}
-    if config.triage.enabled and untriaged:
-        try:
-            fresh = triage.run_triage(
-                [r for r in rows if r["key"] in untriaged], story_rows, config
-            )
-        except ConfigError as e:
-            print(f"config error: {e}", file=sys.stderr)
-            return EXIT_CONFIG
-        if not dry_run:
-            for key, tr in fresh.items():
-                store.set_triage(
-                    conn, key, tr.impact, tr.cve_ids, tr.cluster, tr.kind,
-                    json.dumps(tr.__dict__),
-                )
-        results.update(fresh)
-    for row in rows:  # previously triaged rows come back from their columns
-        if row["key"] not in results and row["impact"] is not None:
-            stored = json.loads(row["triage_json"] or "{}")
-            results[row["key"]] = triage.TriageResult(**stored) if stored else triage.TriageResult(
-                impact=row["impact"], cve_ids=json.loads(row["cve_ids"]),
-                cluster=row["cluster"] or row["title"], kind=row["kind"] or "research",
-            )
+    try:
+        results = _triage_rows(conn, rows, story_rows, config, dry_run)
+    except ConfigError as e:
+        print(f"config error: {e}", file=sys.stderr)
+        return EXIT_CONFIG
 
     clusters = triage.build_clusters(rows, results)
 

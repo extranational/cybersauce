@@ -1132,3 +1132,36 @@ def test_run_summary_records_enrichment_screen_drops(conn):
     assert summary == 1
     row = store.screen_verdict_for(conn, "enrich_material", "https://evil.example/a")
     assert row is not None and row["verdict"] == "quarantined"
+
+
+def test_load_rows_sanitizes_and_persists_titles(conn):
+    keys = store.insert_raw_items(conn, [make_item(
+        1, title="https://x.test/1", summary="First sentence here. More text."
+    )])
+    screen.screen_items(conn, keys, make_config())
+    rows, expired = report._load_rows(
+        conn, make_config(), datetime.now(timezone.utc), dry_run=False
+    )
+    assert expired == 0
+    assert rows[0]["title"] == "First sentence here."
+    stored = conn.execute(
+        "SELECT title FROM items WHERE key = ?", (keys[0],)
+    ).fetchone()
+    assert stored["title"] == "First sentence here."
+
+
+def test_triage_rows_rehydrates_persisted_triage_without_llm(conn, monkeypatch):
+    keys = seed(conn, 1)
+    store.set_triage(conn, keys[0], 8, ["CVE-2026-1111"], "some-story", "cve", "{}")
+    rows, _ = report._load_rows(
+        conn, make_config(), datetime.now(timezone.utc), dry_run=True
+    )
+    monkeypatch.setattr(
+        triage_mod, "run_triage",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("LLM must not run")),
+    )
+    results = report._triage_rows(conn, rows, [], make_config(), dry_run=True)
+    r = results[keys[0]]
+    assert (r.impact, r.cve_ids, r.cluster, r.kind) == (
+        8, ["CVE-2026-1111"], "some-story", "cve"
+    )
