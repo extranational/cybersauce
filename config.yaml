@@ -73,6 +73,9 @@ mdx:
   enabled: true
   site_repo: ../site      # site checkout, relative to this repo's root
   model: z-ai/glm-5.2       # optional override for the MDX call
+  # content_dir: content/digests  # target dir in the site repo; the commit
+                                     # scope is derived from its last segment
+                                     # (content(<name>): <ts> digest)
 
 # Ingestion security screen (raw -> vetted|quarantined). Flagged rows are
 # quarantined and reviewable via `cybersauce quarantine list/show/release`.
