@@ -1,5 +1,6 @@
 """Enrichment: page fetching with transient screening, URL extraction."""
 import json
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -657,3 +658,156 @@ def test_fetch_readable_shipped_safeprompt_weight_keeps_legit_advisory(
     drop = enrich.SCREEN_DROPS[0]
     assert {s["name"] for s in drop["signals"]} == {"tag_smuggling", "safeprompt_unsafe"}
     assert drop["score"] == 3.0
+
+
+# --- 2-A: recency gate on chosen Source/Coverage URLs -----------------------
+
+
+def test_extract_published_from_article_meta():
+    html = ('<html><head><meta property="article:published_time" '
+            'content="2026-07-21T10:00:00Z"></head><body>x</body></html>')
+    assert enrich._extract_published(html, "https://x.test/a") == datetime(
+        2026, 7, 21, 10, 0, tzinfo=timezone.utc
+    )
+
+
+def test_extract_published_from_itemprop_meta_tz_naive_is_utc():
+    html = '<meta itemprop="datePublished" content="2026-06-01">'
+    # tz-naive date normalizes to UTC midnight
+    assert enrich._extract_published(html, "https://x.test/a") == datetime(
+        2026, 6, 1, tzinfo=timezone.utc
+    )
+
+
+def test_extract_published_from_jsonld():
+    html = ('<script type="application/ld+json">'
+            '{"@type":"NewsArticle","datePublished":"2026-05-15T08:30:00+00:00"}'
+            '</script>')
+    assert enrich._extract_published(html, "https://x.test/a") == datetime(
+        2026, 5, 15, 8, 30, tzinfo=timezone.utc
+    )
+
+
+def test_extract_published_from_url_path_year_month():
+    html = "<p>no date in the markup</p>"
+    assert enrich._extract_published(
+        html, "https://securityboulevard.com/2026/08/some-post/"
+    ) == datetime(2026, 8, 1, tzinfo=timezone.utc)
+
+
+def test_extract_published_from_url_path_year_month_day():
+    html = "<p>no date in the markup</p>"
+    assert enrich._extract_published(
+        html, "https://blog.test/2026/07/21/post"
+    ) == datetime(2026, 7, 21, tzinfo=timezone.utc)
+
+
+def test_extract_published_malformed_yields_none():
+    html = '<meta property="article:published_time" content="not-a-date">'
+    assert enrich._extract_published(html, "https://x.test/nodate") is None
+
+
+def test_cluster_reference_date_uses_newest_published():
+    rows = [
+        {"published": "2026-08-01T00:00:00+00:00", "first_seen": "2026-08-20T00:00:00+00:00"},
+        {"published": "2026-08-23T00:00:00+00:00", "first_seen": "2026-08-19T00:00:00+00:00"},
+    ]
+    cluster = Cluster(label="l", impact=5, kind="breach", cve_ids=[], keys=[], rows=rows)
+    assert enrich._cluster_reference_date(cluster) == datetime(
+        2026, 8, 23, tzinfo=timezone.utc
+    )
+
+
+def test_cluster_reference_date_falls_back_to_first_seen():
+    rows = [
+        {"published": None, "first_seen": "2026-08-20T00:00:00+00:00"},
+        {"published": "not-a-date", "first_seen": "2026-08-22T00:00:00+00:00"},
+    ]
+    cluster = Cluster(label="l", impact=5, kind="breach", cve_ids=[], keys=[], rows=rows)
+    assert enrich._cluster_reference_date(cluster) == datetime(
+        2026, 8, 22, tzinfo=timezone.utc
+    )
+
+
+def test_gate_recency_none_passthrough(tmp_path):
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    assert enrich._gate_recency(None, {}, client, _config(tmp_path), ref, 14) is None
+
+
+def test_gate_recency_nulls_stale_source(tmp_path):
+    enrich.SCREEN_DROPS.clear()
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    url = "https://openai.com/old-incident"
+    page_dates = {enrich._normalize(url): datetime(2026, 7, 21, tzinfo=timezone.utc)}
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    result = enrich._gate_recency(url, page_dates, client, _config(tmp_path), ref, 14)
+    assert result is None
+    assert [d["url"] for d in enrich.SCREEN_DROPS] == [url]
+    assert enrich.SCREEN_DROPS[0]["kind"] == "stale_source"
+
+
+def test_gate_recency_keeps_recent_source(tmp_path):
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    url = "https://good.test/recent"
+    page_dates = {enrich._normalize(url): datetime(2026, 8, 13, tzinfo=timezone.utc)}
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    assert enrich._gate_recency(url, page_dates, client, _config(tmp_path), ref, 14) == url
+
+
+def test_gate_recency_keeps_dateless_source(tmp_path):
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    url = "https://nodate.test/a"
+    client = _client_returning("<html><body><p>routine advisory text</p></body></html>")
+    assert enrich._gate_recency(url, {}, client, _config(tmp_path), ref, 14) == url
+
+
+def test_gate_recency_keeps_on_fetch_failure(tmp_path):
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    url = "https://down.test/a"
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert enrich._gate_recency(url, {}, client, _config(tmp_path), ref, 14) == url
+
+
+def test_gate_recency_dates_via_targeted_fetch(tmp_path):
+    """A chosen URL absent from page_dates is dated by one targeted fetch."""
+    enrich.SCREEN_DROPS.clear()
+    ref = datetime(2026, 8, 23, tzinfo=timezone.utc)
+    url = "https://openai.com/incident"
+    stale = ('<html><head><meta property="article:published_time" '
+             'content="2026-07-21T10:00:00Z"></head><body><p>ok</p></body></html>')
+    client = _client_returning(stale)
+    assert enrich._gate_recency(url, {}, client, _config(tmp_path), ref, 14) is None
+    assert [d["url"] for d in enrich.SCREEN_DROPS] == [url]
+
+
+def test_enrich_cluster_gates_stale_chosen_urls(tmp_path, monkeypatch):
+    """End-to-end: seed 08-23, chosen coverage + original both dated 07-21 →
+    both nulled by the recency gate."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    stale = ('<html><head><meta property="article:published_time" '
+             'content="2026-07-21T10:00:00Z"></head><body><p>coverage body</p></body></html>')
+
+    def handler(request):
+        if "brave.com" in str(request.url):
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": "https://wired.com/feature", "title": "Best", "description": "d"}]}})
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=stale)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_out = json.dumps({"headline": "OpenAI agents escaped sandboxes",
+                          "tldr": "t", "bullets": ["b"],
+                          "best_coverage_url": "https://wired.com/feature",
+                          "original_source_url": "https://openai.com/incident"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: llm_out)
+    row = {"key": "k1", "title": "seed",
+           "link": "https://securityboulevard.com/2026/08/agent",
+           "summary": "Primary at https://openai.com/incident", "raw_html": "",
+           "source": "Security Boulevard",
+           "published": "2026-08-23T00:00:00+00:00",
+           "first_seen": "2026-08-23T00:00:00+00:00"}
+    cluster = Cluster(label="ai-agent-unsupervised-internet-access", impact=8,
+                      kind="research", cve_ids=[], keys=["k1"], rows=[row])
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.best_coverage_url is None
+    assert result.original_source_url is None

@@ -173,6 +173,12 @@ enrichment:
   enabled: true
   max_stories_per_section: 6      # full story blocks per digest section, by impact
   max_fetches_per_story: 5
+  max_source_age_days: 14   # drop a chosen Source/Coverage URL whose page is
+                            # older than this many days vs the cluster's newest
+                            # feed date. Catches a month-old canonical page that
+                            # a fresh repost's web search surfaces as the primary;
+                            # a fresh story citing a ~10-day-old advisory passes.
+                            # Fail-open: a dateless page is kept.
   model: openai/gpt-5.6-luna-pro  # optional override
   nvd_enabled: true
   nvd_max_per_run: 50       # the CVSS floor needs a score BEFORE it can gate,

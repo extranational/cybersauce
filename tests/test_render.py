@@ -40,7 +40,8 @@ def test_story_block_enriched_exact_format():
     assert lines[4] == "• chained auth-bypass and RCE flaws"
     assert lines[5] == ("📄 <https://forums.ivanti.com/adv|Source: forums.ivanti.com>"
                         " · 📎 <https://www.bleepingcomputer.com/a|Coverage: bleepingcomputer.com>"
-                        " · 👁 via @vxunderground, r/blueteamsec (+1)")
+                        " · 👁 via <https://corp.test/story|@vxunderground>,"
+                        " <https://other.test/2|r/blueteamsec> (+1)")
 
 
 def test_story_block_update_prefix():
@@ -161,6 +162,42 @@ def test_story_block_enriched_bad_urls_fall_back_or_drop():
     assert "<https://corp.test/story|Coverage: corp.test>" in block
     assert "📄" not in block
     assert "javascript:" not in block and "data:text" not in block
+
+
+def test_via_line_links_seed_source():
+    row = {"key": "k1", "title": "t",
+           "link": "https://securityboulevard.com/2026/08/x",
+           "summary": "s", "raw_html": "", "source": "securityboulevard.com"}
+    line = render.via_line(_cluster(rows=[row], keys=["k1"]))
+    assert line == ("👁 via <https://securityboulevard.com/2026/08/x"
+                    "|securityboulevard.com>")
+
+
+def test_via_line_linkless_source_is_plain_text():
+    row = {"key": "k1", "title": "t", "link": "",
+           "summary": "s", "raw_html": "", "source": "securityboulevard.com"}
+    line = render.via_line(_cluster(rows=[row], keys=["k1"]))
+    assert line == "👁 via securityboulevard.com"
+    assert "<" not in line
+
+
+def test_via_line_links_both_shown_sources_and_keeps_overflow():
+    r1 = {"key": "k1", "title": "t", "link": "https://a.test/1",
+          "summary": "s", "raw_html": "", "source": "AAA"}
+    r2 = dict(r1, key="k2", source="BBB", link="https://b.test/2")
+    r3 = dict(r1, key="k3", source="CCC", link="https://c.test/3")
+    line = render.via_line(_cluster(rows=[r1, r2, r3], keys=["k1", "k2", "k3"]))
+    assert line == "👁 via <https://a.test/1|AAA>, <https://b.test/2|BBB> (+1)"
+
+
+def test_via_line_uses_first_linked_row_per_source():
+    """A source's first row may be linkless; the first row that carries a
+    link supplies the stable target."""
+    r1 = {"key": "k1", "title": "t", "link": "",
+          "summary": "s", "raw_html": "", "source": "Feed"}
+    r2 = dict(r1, key="k2", link="https://feed.test/real")
+    line = render.via_line(_cluster(rows=[r1, r2], keys=["k1", "k2"]))
+    assert line == "👁 via <https://feed.test/real|Feed> (+1)"
 
 
 def test_one_liner_escapes_label_and_drops_bad_link():

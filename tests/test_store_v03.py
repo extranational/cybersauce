@@ -183,6 +183,33 @@ def test_record_sightings_skips_urls_without_a_host(conn):
     assert conn.execute("SELECT COUNT(*) FROM discovery_sightings").fetchone()[0] == 0
 
 
+def test_sightings_host_index_maps_registrable_host_to_fingerprint(conn):
+    store.record_sightings(conn, "fp-1", [("https://openai.com/index/x", "result")])
+    store.record_sightings(conn, "fp-2", [("https://wired.com/story", "citation")])
+    index = store.sightings_host_index(conn)
+    assert index["openai.com"] == "fp-1"
+    assert index["wired.com"] == "fp-2"
+
+
+def test_sightings_host_index_is_deterministic_last_writer_by_observed_at(conn):
+    """A host cited by two stories resolves to the most recently observed one,
+    deterministically — the index is a corroborating hint, not authoritative."""
+    store.record_sightings(conn, "fp-old", [("https://shared.test/a", "result")])
+    conn.execute(
+        "UPDATE discovery_sightings SET observed_at = '2026-08-01T00:00:00+00:00'"
+        " WHERE fingerprint = 'fp-old'")
+    store.record_sightings(conn, "fp-new", [("https://shared.test/b", "result")])
+    conn.execute(
+        "UPDATE discovery_sightings SET observed_at = '2026-08-20T00:00:00+00:00'"
+        " WHERE fingerprint = 'fp-new'")
+    conn.commit()
+    assert store.sightings_host_index(conn)["shared.test"] == "fp-new"
+
+
+def test_sightings_host_index_empty(conn):
+    assert store.sightings_host_index(conn) == {}
+
+
 def test_prune_sightings_respects_retention(conn):
     store.record_sightings(conn, "fp-1", [("https://outlet.test/a", "result")])
     conn.execute("UPDATE discovery_sightings SET observed_at = '2020-01-01T00:00:00+00:00'")

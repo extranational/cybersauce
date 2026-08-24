@@ -128,6 +128,62 @@ def test_dry_run_persists_nothing(conn, monkeypatch, capsys):
     assert store.latest_run(conn, "report") is None
 
 
+def test_post_enrichment_backstop_suppresses_a_repost(conn, monkeypatch):
+    """A drifted-label repost that the pre-enrichment label match misses is
+    caught after enrichment by the chosen canonical URL's slug + a prior
+    sighting: its rows are marked duplicate, it mints no new fingerprint, and it
+    does not republish the month-old story — while an unrelated fresh story on
+    the same run publishes normally."""
+    from cybersauce.pipeline.enrich import Enrichment
+
+    keys = seed(conn, 2)
+    repost_key = keys[0]
+    old_fp = "openai-huggingface-authorization-attack"
+    store.upsert_story(conn, old_fp, "OpenAI Agents Breached Hugging Face Sandbox", [])
+    store.record_sightings(conn, old_fp, [("https://openai.com/index/incident", "result")])
+
+    def fake_triage(rows, index, config):
+        return {
+            r["key"]: TriageResult(
+                impact=9, kind="breach",
+                cluster="ai-agent-unsupervised-internet-access"
+                if r["key"] == repost_key else "unrelated-fresh-story")
+            for r in rows
+        }
+
+    monkeypatch.setattr(triage_mod, "run_triage", fake_triage)
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", lambda clusters, config, published=None: {
+        "ai-agent-unsupervised-internet-access": Enrichment(
+            headline="OpenAI Agents Escaped Sandboxes and Reached the Public Internet",
+            tldr="", bullets=[], best_coverage_url="https://wired.com/story/openai-agents",
+            original_source_url="https://openai.com/index/hugging-face-model-evaluation-security-incident/"),
+        "unrelated-fresh-story": Enrichment(
+            headline="Acme discloses payroll breach", tldr="", bullets=[],
+            best_coverage_url="https://example.com/acme", original_source_url=None),
+    })
+    patch_llm(monkeypatch, REPORT)
+    patch_slack_ok(monkeypatch)
+
+    assert report.run([], make_config(root=ROOT), conn) == 0
+
+    dispositions = {
+        r["key"]: r["disposition"]
+        for r in conn.execute("SELECT key, disposition FROM items")
+    }
+    assert dispositions[repost_key] == "duplicate"
+    assert dispositions[keys[1]] == "reported"
+
+    fingerprints = {r["fingerprint"]: r for r in store.story_index(conn)}
+    assert "ai-agent-unsupervised-internet-access" not in fingerprints
+    assert fingerprints[old_fp]["report_count"] == 1  # suppressed, not re-reported
+    assert "unrelated-fresh-story" in fingerprints
+
+    # The month-old story had no source of its own; the repost's found primary
+    # backfills onto it as a one-line source instead of republishing the story.
+    assert store.story_has_source(conn, old_fp) is True
+    assert store.latest_run(conn, "report")["source_backfills"] == 1
+
+
 MDX_CONFIG = {"enabled": True, "site_repo": "../site"}
 
 
