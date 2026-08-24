@@ -37,23 +37,33 @@ def _excerpt(proc: subprocess.CompletedProcess) -> str:
     return (proc.stderr or proc.stdout or "").strip()[:300]
 
 
-def publish(content: str, filename: str, site_repo: Path, timestamp: str) -> Path:
-    """Write content/digests/<filename>, commit, push to origin main.
-    Returns the written path. Raises PublishError on any failure."""
+def publish(
+    content: str,
+    filename: str,
+    site_repo: Path,
+    timestamp: str,
+    content_dir: Path = CONTENT_DIR,
+) -> Path:
+    """Write <content_dir>/<filename>, commit, push to origin main.
+    Returns the written path. Raises PublishError on any failure.
+
+    The commit scope is derived from content_dir.name, so the message stays
+    `content(<scope>): <ts> digest`. The default (content/digests) preserves
+    the historical behavior exactly."""
     if not site_repo.is_dir() or not (site_repo / ".git").exists():
         raise PublishError(f"site checkout not found at {site_repo}")
 
-    dest_dir = site_repo / CONTENT_DIR
+    dest_dir = site_repo / content_dir
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / filename
     dest.write_text(content, encoding="utf-8", newline="\n")
 
-    rel = (CONTENT_DIR / filename).as_posix()
+    rel = (content_dir / filename).as_posix()
     add = _git(["add", rel], site_repo)
     if add.returncode != 0:
         raise PublishError(f"git add failed: {_excerpt(add)}")
 
-    commit = _git(["commit", "-m", f"content(digests): {timestamp} digest"], site_repo)
+    commit = _git(["commit", "-m", f"content({content_dir.name}): {timestamp} digest"], site_repo)
     if commit.returncode != 0:
         if "nothing to commit" in (commit.stdout + commit.stderr):
             # Idempotent re-run in the same minute: already published.

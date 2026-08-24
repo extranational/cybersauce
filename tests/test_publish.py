@@ -94,6 +94,23 @@ def test_commit_failure_raises(monkeypatch, site_repo):
         run_publish(monkeypatch, site_repo, [OK, (1, "", "fatal: bad config")])
 
 
+def test_custom_content_dir_routes_path_and_commit_scope(monkeypatch, site_repo):
+    fake = FakeGit([OK, OK, OK])
+    monkeypatch.setattr(publish.subprocess, "run", fake)
+    content_dir = Path("content") / "rollout"
+    path = publish.publish(CONTENT, FILENAME, site_repo, TS, content_dir=content_dir)
+    dest = site_repo / "content" / "rollout" / FILENAME
+    assert path == dest
+    assert dest.read_bytes() == CONTENT.encode()
+    cmds = [c[0] for c in fake.calls]
+    # file path routed under the custom directory
+    assert cmds[0][:2] == ("git", "add")
+    assert cmds[0][-1] == (content_dir / FILENAME).as_posix()
+    # commit scope derived from the directory name
+    assert cmds[1][:2] == ("git", "commit")
+    assert f"content(rollout): {TS} digest" in cmds[1]
+
+
 def test_missing_checkout_raises(monkeypatch, tmp_path):
     with pytest.raises(publish.PublishError, match="checkout"):
         publish.publish(CONTENT, FILENAME, tmp_path / "nope", TS)

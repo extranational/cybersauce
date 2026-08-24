@@ -12,6 +12,7 @@ import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from cybersauce import runlock, store
 from cybersauce.config import ConfigError, require_env
@@ -478,7 +479,11 @@ def _publish_mdx(
         )
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
-        path = publish.publish(content, filename, site_repo, filename.removesuffix(".mdx"))
+        content_dir = Path(config.mdx.get("content_dir", "content/digests"))
+        path = publish.publish(
+            content, filename, site_repo, filename.removesuffix(".mdx"),
+            content_dir=content_dir,
+        )
     except Exception as e:
         print(f"MDX publish failure: {e}", file=sys.stderr)
         return None, str(e)[:500]
