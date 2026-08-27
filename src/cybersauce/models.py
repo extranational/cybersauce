@@ -128,6 +128,7 @@ class EnrichmentConfig:
     nvd_max_per_run: int = 50
     nvd_null_retry_hours: int = 24
     nvd_deadline_seconds: float = 300.0
+    cveorg_enabled: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> "EnrichmentConfig":

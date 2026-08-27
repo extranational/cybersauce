@@ -461,3 +461,204 @@ def test_floor_none_publishes_everything():
     assert v.publish_keys == ["k1", "k2"]
     assert v.hold_keys == [] and v.below_floor_keys == []
     assert v.allowed_ids == {"CVE-2026-0001", "CVE-2026-0002"}
+
+
+# --- CVE.org (cveawg) affected-product fallback -----------------------------
+
+NVD_BODY_NO_CPE = {
+    "vulnerabilities": [{
+        "cve": {"metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 10.0}}]}}
+    }]
+}
+
+CVEORG_BODY = {
+    "containers": {"cna": {
+        "providerMetadata": {"shortName": "Ubiquiti"},
+        "affected": [{"vendor": "Ubiquiti Inc", "product": "UniFi Talk Application"}],
+    }}
+}
+
+
+def _split_handler(nvd_body, cveorg_body, calls):
+    """Route the mock transport by host so a test can assert on each API."""
+    def handler(request):
+        calls.append(str(request.url))
+        if request.url.host == "cveawg.mitre.org":
+            if cveorg_body is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json=cveorg_body)
+        return httpx.Response(200, json=nvd_body)
+    return handler
+
+
+def test_cveorg_supplies_product_when_nvd_has_no_cpe(tmp_path):
+    """NVD carries the CNA's score on disclosure day but no CPE data, so the
+    roundup line rendered without any product. CVE.org has it immediately."""
+    conn = store.connect(tmp_path)
+    calls = []
+    client = httpx.Client(transport=httpx.MockTransport(
+        _split_handler(NVD_BODY_NO_CPE, CVEORG_BODY, calls)))
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    assert info["CVE-2026-77554"].vendor == "Ubiquiti Inc"
+    assert info["CVE-2026-77554"].product == "UniFi Talk Application"
+    assert any("cveawg.mitre.org" in c for c in calls)
+    conn.close()
+
+
+def test_cveorg_result_is_cached_with_the_score(tmp_path):
+    conn = store.connect(tmp_path)
+    calls = []
+    client = httpx.Client(transport=httpx.MockTransport(
+        _split_handler(NVD_BODY_NO_CPE, CVEORG_BODY, calls)))
+    cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client)
+    before = len(calls)
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client)
+    assert len(calls) == before  # served from cache, no second round trip
+    assert info["CVE-2026-77554"].product == "UniFi Talk Application"
+    conn.close()
+
+
+def test_cveorg_not_called_when_nvd_already_has_cpe(tmp_path):
+    conn = store.connect(tmp_path)
+    def handler(request):
+        if request.url.host == "cveawg.mitre.org":
+            raise AssertionError("must not call CVE.org when NVD has CPE data")
+        return httpx.Response(200, json=NVD_BODY)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    info = cve.lookup(conn, ["CVE-2026-1111"], _config(tmp_path), client)
+    assert info["CVE-2026-1111"].vendor == "Ivanti"
+    conn.close()
+
+
+def test_cveorg_disabled_skips_http(tmp_path):
+    conn = store.connect(tmp_path)
+    def handler(request):
+        if request.url.host == "cveawg.mitre.org":
+            raise AssertionError("must not call CVE.org when disabled")
+        return httpx.Response(200, json=NVD_BODY_NO_CPE)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    info = cve.lookup(conn, ["CVE-2026-77554"],
+                      _config(tmp_path, cveorg_enabled=False), client)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    assert info["CVE-2026-77554"].product == ""
+    conn.close()
+
+
+def test_cveorg_failure_keeps_the_nvd_score(tmp_path):
+    """CVE.org is best-effort; a failure must never cost us the score."""
+    conn = store.connect(tmp_path)
+    calls = []
+    client = httpx.Client(transport=httpx.MockTransport(
+        _split_handler(NVD_BODY_NO_CPE, None, calls)))
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    assert info["CVE-2026-77554"].product == ""
+    conn.close()
+
+
+def test_parse_cveorg_uses_first_affected_entry():
+    body = {"containers": {"cna": {"affected": [
+        {"vendor": "Ubiquiti Inc", "product": "UniFi OS Server"},
+        {"vendor": "Ubiquiti Inc", "product": "Cloud Keys"},
+    ]}}}
+    assert cve._parse_cveorg(body) == ("Ubiquiti Inc", "UniFi OS Server")
+
+
+def test_parse_cveorg_falls_back_to_cna_short_name_for_na_vendor():
+    body = {"containers": {"cna": {
+        "providerMetadata": {"shortName": "GitHub_M"},
+        "affected": [{"vendor": "n/a", "product": "some-gem"}],
+    }}}
+    assert cve._parse_cveorg(body) == ("GitHub_M", "some-gem")
+
+
+def test_parse_cveorg_uses_package_name_when_product_is_na():
+    body = {"containers": {"cna": {
+        "affected": [{"vendor": "Acme", "product": "n/a", "packageName": "acme-utils"}],
+    }}}
+    assert cve._parse_cveorg(body) == ("Acme", "acme-utils")
+
+
+def test_parse_cveorg_drops_vendor_already_repeated_in_product():
+    """CNA records often set product to the full 'Apache Tomcat'; rendering
+    'Apache Apache Tomcat' looks broken."""
+    body = {"containers": {"cna": {"affected": [
+        {"vendor": "Apache", "product": "Apache Tomcat"}]}}}
+    assert cve._parse_cveorg(body) == ("", "Apache Tomcat")
+
+
+def test_parse_cveorg_preserves_vendor_casing():
+    """NVD's CPE path title-cases; CVE.org strings are already correct and
+    must not be mangled ('UniFi' -> 'Unifi')."""
+    body = {"containers": {"cna": {"affected": [
+        {"vendor": "Ubiquiti Inc", "product": "UniFi Access Application"}]}}}
+    assert cve._parse_cveorg(body)[1] == "UniFi Access Application"
+
+
+def test_parse_cveorg_no_affected_yields_empty():
+    assert cve._parse_cveorg({"containers": {"cna": {}}}) == ("", "")
+
+
+def test_scored_cache_entry_without_product_is_refetched(tmp_path):
+    """A score cached before NVD/CVE.org knew the product must not pin an
+    empty product forever — that is what emptied the roundup's product
+    segment for every 2026 CVE."""
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-77554", 10.0, "", "")
+    calls = []
+    client = httpx.Client(transport=httpx.MockTransport(
+        _split_handler(NVD_BODY_NO_CPE, CVEORG_BODY, calls)))
+    later = datetime.now(timezone.utc) + timedelta(hours=25)
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client, now=later)
+    assert info["CVE-2026-77554"].product == "UniFi Talk Application"
+    conn.close()
+
+
+def test_scored_cache_entry_without_product_is_not_refetched_too_soon(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-77554", 10.0, "", "")
+    def handler(request):
+        raise AssertionError("must not re-fetch inside the retry window")
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    soon = datetime.now(timezone.utc) + timedelta(hours=1)
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client, now=soon)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    conn.close()
+
+
+def test_stale_cached_score_survives_a_failed_refetch(tmp_path):
+    """Re-fetching a productless row must not cost us the score it already
+    had. Without this, a run that blows its budget or deadline would drop
+    the id from cvss_map, and apply_floor would hold a row that previously
+    published straight from cache."""
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-77554", 10.0, "", "")
+
+    def handler(request):
+        return httpx.Response(500)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    later = datetime.now(timezone.utc) + timedelta(hours=25)
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path), client, now=later)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    conn.close()
+
+
+def test_stale_cached_score_survives_an_exhausted_budget(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    conn = store.connect(tmp_path)
+    store.cve_cache_put(conn, "CVE-2026-77554", 10.0, "", "")
+
+    def handler(request):
+        raise AssertionError("budget is exhausted; no request expected")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    later = datetime.now(timezone.utc) + timedelta(hours=25)
+    info = cve.lookup(conn, ["CVE-2026-77554"], _config(tmp_path, nvd_max_per_run=0),
+                      client, now=later)
+    assert info["CVE-2026-77554"].cvss == 10.0
+    conn.close()

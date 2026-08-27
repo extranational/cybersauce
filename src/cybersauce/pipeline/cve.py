@@ -16,6 +16,10 @@ from cybersauce.models import Config
 from cybersauce.pipeline.render import escape_mrkdwn, normalize_version_ranges, safe_url
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+# CVE Services (CVE.org). Serves the CNA's own record — including the
+# structured `affected` array — from the moment a CVE is published, which
+# is what NVD's CPE data cannot do until an analyst gets to it.
+CVEORG_URL = "https://cveawg.mitre.org/api/cve/"
 
 # NVD allows 5 requests/30s keyless and 50/30s with a key. Pace to just inside
 # each so a full budget never trips the limiter, and back off one full window
@@ -65,14 +69,65 @@ def _parse_nvd(cve_id: str, body: dict) -> CveInfo:
     return CveInfo(cve_id=cve_id, cvss=cvss, vendor=vendor, product=product)
 
 
-def _cache_usable(cached: sqlite3.Row, null_retry_hours: int, now: datetime) -> bool:
-    """A cached score is authoritative indefinitely; a cached *miss* expires.
+# CNA records routinely fill unknown fields with a placeholder rather than
+# omitting them; treat these as absent.
+_NA_VALUES = {"", "n/a", "na", "unknown", "unspecified"}
 
-    NVD publishes many CVEs before analysis completes, so a lookup on
-    disclosure day legitimately returns no score. Without an expiry that null
-    is cached forever and the CVE can never clear a CVSS floor.
+
+def _parse_cveorg(body: dict) -> tuple[str, str]:
+    """Vendor/product from the CNA's structured `affected` array.
+
+    NVD only learns the affected product once an analyst attaches CPE data,
+    days after publication if ever, so on disclosure day a roundup line had a
+    CNA-supplied CVSS and no product at all. The CNA record carries it from
+    the start. Strings are taken verbatim — they are already correctly cased
+    ("UniFi Talk Application"), which the CPE path's .title() would mangle.
+
+    Only the first affected entry is used: a record listing several products
+    ("UniFi OS Server", "Cloud Keys", ...) leads with the primary one, and the
+    description carries the rest.
     """
-    if cached["cvss"] is not None:
+    cna = (body.get("containers") or {}).get("cna") or {}
+    affected = cna.get("affected") or []
+    entry = affected[0] if affected else {}
+    vendor = str(entry.get("vendor") or "").strip()
+    product = str(entry.get("product") or "").strip()
+    if product.lower() in _NA_VALUES:
+        # Package-ecosystem records name the unit in packageName instead.
+        product = str(entry.get("packageName") or "").strip()
+    if product.lower() in _NA_VALUES:
+        return "", ""  # a vendor with nothing to attach it to is not useful
+    if vendor.lower() in _NA_VALUES:
+        provider = cna.get("providerMetadata") or {}
+        vendor = str(provider.get("shortName") or "").strip()
+    if vendor.lower() in _NA_VALUES:
+        vendor = ""
+    # CNAs often repeat the vendor inside the product ("Apache" + "Apache
+    # Tomcat"); rendering both reads as a bug. Match on a word boundary so a
+    # vendor that merely prefixes the product string ("Acme" + "acme-utils")
+    # is kept.
+    if vendor and product.lower().startswith(vendor.lower()):
+        rest = product[len(vendor):]
+        if not rest or rest.startswith(" "):
+            vendor = ""
+    return vendor, product
+
+
+def _cache_usable(cached: sqlite3.Row, null_retry_hours: int, now: datetime) -> bool:
+    """A complete cached row is authoritative indefinitely; a partial one expires.
+
+    Complete means a score *and* a vendor or product. NVD publishes many CVEs
+    before analysis completes, so a lookup on disclosure day legitimately
+    returns no score, and far more often returns the CNA's score with no CPE
+    data at all. Treating a scored-but-productless row as authoritative pinned
+    that emptiness forever: every 2026 CVE in the cache rendered without a
+    product even after NVD and the CNA record both had one.
+
+    A CVE that genuinely has no vendor/product anywhere is re-looked-up each
+    retry window. That is bounded by nvd_max_per_run and is the same trade
+    already accepted for unscored rows.
+    """
+    if cached["cvss"] is not None and (cached["vendor"] or cached["product"]):
         return True
     try:
         fetched = datetime.fromisoformat(cached["fetched_at"])
@@ -81,6 +136,29 @@ def _cache_usable(cached: sqlite3.Row, null_retry_hours: int, now: datetime) -> 
     if fetched.tzinfo is None:
         fetched = fetched.replace(tzinfo=timezone.utc)
     return now - fetched < timedelta(hours=null_retry_hours)
+
+
+def _from_cache(cve_id: str, cached: sqlite3.Row) -> CveInfo:
+    return CveInfo(cve_id=cve_id, cvss=cached["cvss"],
+                   vendor=cached["vendor"], product=cached["product"])
+
+
+def _fetch_cveorg(client: httpx.Client, cve_id: str, *, deadline_ok: bool) -> tuple[str, str]:
+    """Vendor/product from CVE.org, or ("", "") if anything goes wrong.
+
+    Called only when NVD returned no CPE data, so it costs at most one extra
+    request per uncached id and is already spaced by the NVD pacing interval
+    between ids. Strictly best-effort: a failure here must never cost us the
+    score we just fetched, so every error is swallowed.
+    """
+    if not deadline_ok:
+        return "", ""
+    try:
+        resp = client.get(CVEORG_URL + cve_id, timeout=10)
+        resp.raise_for_status()
+        return _parse_cveorg(resp.json())
+    except Exception:
+        return "", ""
 
 
 def lookup(
@@ -107,6 +185,7 @@ def lookup(
     enabled = config.enrichment.nvd_enabled
     null_retry_hours = config.enrichment.nvd_null_retry_hours
     deadline_seconds = config.enrichment.nvd_deadline_seconds
+    cveorg_enabled = config.enrichment.cveorg_enabled
     start = time.monotonic()
     api_key = os.environ.get("NVD_API_KEY", "").strip()
     headers = {"apiKey": api_key} if api_key else {}
@@ -115,9 +194,15 @@ def lookup(
     for cve_id in dict.fromkeys(cve_ids):  # dedupe, keep order
         cached = store.cve_cache_get(conn, cve_id)
         if cached is not None and _cache_usable(cached, null_retry_hours, now):
-            out[cve_id] = CveInfo(cve_id=cve_id, cvss=cached["cvss"],
-                                  vendor=cached["vendor"], product=cached["product"])
+            out[cve_id] = _from_cache(cve_id, cached)
             continue
+        if cached is not None and cached["cvss"] is not None:
+            # Stale only because we now want a product too. Seed the cached
+            # score so a skipped or failed re-fetch degrades to it rather
+            # than dropping the id: apply_floor reads a missing id as
+            # unscored and would hold a row that used to publish from cache.
+            # A successful fetch overwrites this below.
+            out[cve_id] = _from_cache(cve_id, cached)
         if not enabled or budget <= 0:
             continue
         if time.monotonic() - start >= deadline_seconds:
@@ -139,6 +224,10 @@ def lookup(
             info = _parse_nvd(cve_id, resp.json())
         except Exception:
             continue  # NVD is best-effort; never blocks the digest
+        if cveorg_enabled and not info.vendor and not info.product:
+            info.vendor, info.product = _fetch_cveorg(
+                client, cve_id, deadline_ok=time.monotonic() - start < deadline_seconds
+            )
         store.cve_cache_put(conn, cve_id, info.cvss, info.vendor, info.product)
         out[cve_id] = info
     return out

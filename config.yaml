@@ -193,6 +193,12 @@ enrichment:
   nvd_deadline_seconds: 300 # wall-clock cap on lookup(); a sustained-429 run
                             # backing off at BACKOFF_SECONDS per id could
                             # otherwise stall past the report run lock's TTL
+  cveorg_enabled: true      # fall back to CVE.org (cveawg) for the affected
+                            # vendor/product when NVD has no CPE data yet.
+                            # NVD attaches CPE only after analyst review, so
+                            # on disclosure day a roundup line carried a CNA
+                            # score and named no product at all; the CNA
+                            # record has the product from publication.
 
 # Published-story memory window for duplicate suppression. Must outlast a major
 # incident's coverage tail: at 10 days the original broke out of memory
