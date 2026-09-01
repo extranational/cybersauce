@@ -49,7 +49,7 @@ def test_strip_paywalled():
     assert [r.url for r in kept] == ["https://www.bleepingcomputer.com/a"]
 
 
-def test_search_defaults_to_past_week(monkeypatch):
+def test_search_defaults_to_past_month(monkeypatch):
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
     seen = {}
 
@@ -58,7 +58,7 @@ def test_search_defaults_to_past_week(monkeypatch):
         return httpx.Response(200, json={"web": {"results": []}})
 
     websearch.search("q", httpx.Client(transport=httpx.MockTransport(handler)))
-    assert seen["freshness"] == "pw"
+    assert seen["freshness"] == "pm"
 
 
 def test_search_accepts_a_wider_freshness(monkeypatch):
@@ -70,5 +70,5 @@ def test_search_accepts_a_wider_freshness(monkeypatch):
         return httpx.Response(200, json={"web": {"results": []}})
 
     websearch.search("q", httpx.Client(transport=httpx.MockTransport(handler)),
-                     freshness="pm")
-    assert seen["freshness"] == "pm"
+                     freshness="py")
+    assert seen["freshness"] == "py"

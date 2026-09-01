@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
@@ -278,8 +279,10 @@ def fetch_readable(
 class Sighting:
     """One outside-corpus URL seen while enriching a story.
 
-    origin is 'result' (a search hit) or 'citation' (a link the fetched page
-    attributed as its source). Both pools are already paywall-filtered.
+    origin is 'result' (a search hit) or 'citation' (a link attributed as a
+    source -- by a fetched page, or since 2026-08-31 by the cluster's own feed
+    raw_html; the two share the label). Both pools are already
+    paywall-filtered, and attributions additionally passed pool.admissible.
     """
     url: str
     origin: str
@@ -287,21 +290,43 @@ class Sighting:
 
 @dataclass
 class CandidatePool:
-    """The only URLs the enrichment model may choose from. Admission enforces
-    the security invariants in one place: http(s) scheme (the same hard check
-    observations get, heuristics.py:121-128), not paywalled, and not a URL an
-    earlier digest already linked (published_urls). Order-preserving and
-    deduped, because the pool renders into the prompt as-is."""
+    """The only URLs the enrichment model may choose from. Order-preserving and
+    deduped, because the pool renders into the prompt as-is.
+
+    Two permissions, not one. Reading a page and linking it are different acts,
+    and only the first two rules are about safety:
+
+      fetchable  -- http(s) scheme and not paywalled. Hard security checks; the
+                    scheme test is the same one observations get
+                    (heuristics.py:121-128) and the paywall list is documented
+                    in config.yaml as "never linked OR fetched". Governs what
+                    may be FETCHED.
+      admissible -- fetchable, plus not a URL an earlier digest already linked
+                    (published_urls). That last rule is editorial dedup, not
+                    safety. Governs what may enter the pool, and so what the
+                    model may CHOOSE.
+
+    Separating them is what lets enrichment re-read a page an earlier digest
+    already linked, whose citations may name a primary document we have never
+    linked. What that page cannot do is come back: the pool still gates
+    membership and _build_enrichment.valid_url() still requires it, so the URL
+    itself can never be chosen as coverage or source again. What it DOES
+    contribute -- citations, outbound links, its readable text in the prompt,
+    a publish date -- passes exactly the same admission and screening as any
+    other fetched page. The invariant is about the re-read URL, not about
+    limiting what reading it yields."""
     paywalled_domains: list[str]
     published: set[str]  # normalized per store._normalize_url
     urls: list[str] = field(default_factory=list)
 
-    def admissible(self, url: str) -> bool:
+    def fetchable(self, url: str) -> bool:
         return (
             url.lower().startswith(("http://", "https://"))
             and not websearch.is_paywalled(url, self.paywalled_domains)
-            and _normalize(url) not in self.published
         )
+
+    def admissible(self, url: str) -> bool:
+        return self.fetchable(url) and _normalize(url) not in self.published
 
     def add(self, url: str) -> bool:
         if url in self.urls or not self.admissible(url):
@@ -341,6 +366,23 @@ def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> 
     return list(dict.fromkeys(urls))
 
 
+def _interleave(own: list[str], found: list[str]) -> list[str]:
+    """Alternate two fetch queues, starting with `own`, draining the survivor.
+
+    A reserved slice expressed as a loop. The 2026-08-03 source-first spec named
+    the ordering as a contributing factor — "the fetch loop orders search
+    results first, so max_fetches_per_story is consumed by news" — but a plain
+    reorder is not the fix: cluster.rows is unbounded (triage.py:157), so
+    own-first-wholesale lets a six-outlet story spend the entire budget on its
+    own coverage and never search at all. Alternating bounds both sides without
+    a second config knob, and the spill is free when either queue empties.
+    """
+    out: list[str] = []
+    for pair in zip_longest(own, found):
+        out.extend(url for url in pair if url is not None)
+    return out
+
+
 def screened_results(
     results: list[websearch.SearchResult], config: Config,
     telemetry: EnrichTelemetry | None = None,
@@ -377,19 +419,23 @@ def screened_results(
     return kept
 
 
+def _row_get(row, key):
+    """cluster.rows may be sqlite3.Row or dict; both can lack a column."""
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def _cluster_reference_date(cluster: Cluster) -> datetime | None:
     """Anchor for "old": the freshest thing that actually entered the feed for
     this cluster — max parseable row `published`, else max `first_seen`."""
-    def rget(row, key):
-        try:
-            return row[key]
-        except (KeyError, IndexError, TypeError):
-            return None
-
-    published = [d for d in (_parse_date(rget(r, "published")) for r in cluster.rows) if d]
+    published = [d for d in (_parse_date(_row_get(r, "published"))
+                             for r in cluster.rows) if d]
     if published:
         return max(published)
-    first_seen = [d for d in (_parse_date(rget(r, "first_seen")) for r in cluster.rows) if d]
+    first_seen = [d for d in (_parse_date(_row_get(r, "first_seen"))
+                              for r in cluster.rows) if d]
     if first_seen:
         return max(first_seen)
     return None
@@ -423,6 +469,52 @@ def _gate_recency(
     return url
 
 
+def _feed_attributions(cluster: Cluster) -> list[sourcing.SourceCandidate]:
+    """Attributed sources mined from the cluster's own stored feed raw_html.
+
+    The same two functions production runs on a fetched page, pointed at the
+    channel the 2026-08-03 spec actually validated R4 against: "Run over the
+    911 corpus items carrying raw_html ... 40 candidates survive all three
+    gates." Until now source_candidates ran only on fetched pages, so that
+    corpus was an input the pipeline never read.
+
+    It is the only channel left when an outlet refuses automated requests
+    (SF R8 -- securityboulevard.com and darkreading.com both 403).
+
+    A row with no link is skipped. same_site("", url) is False for every url,
+    so without a base the R2 off-host gate silently passes everything and the
+    row would offer its own self-links as sources -- the exact failure R2
+    exists to prevent, on the channel with no other precision gate.
+
+    No new trust surface: _candidate_urls already feeds
+    extract_urls(summary + raw_html) into the pool, so URLs from this HTML are
+    admitted today. This reads the same bytes' anchors properly instead of
+    recovering only URLs typed out as literal prose.
+    """
+    out: list[sourcing.SourceCandidate] = []
+    seen: set[str] = set()
+    for row in cluster.rows:
+        try:
+            base = (_row_get(row, "link") or "").strip()
+            raw = _row_get(row, "raw_html") or ""
+            # A registrable HOST, not merely a non-empty string: R2 compares
+            # registrable domains, and registrable("") is "", so a link with
+            # no host (urn:, tag:, a bare path) makes same_site False for
+            # every url and the off-host gate passes the outlet's own
+            # related-story rail straight through to the R6 fallback.
+            if not sourcing.registrable(base) or not raw:
+                continue
+            _, links = _text_and_links(raw, base)
+            found = sourcing.source_candidates(base, links)
+        except Exception:  # noqa: BLE001 -- malformed feed html is just no candidates
+            continue
+        for candidate in found:
+            if candidate.url not in seen:
+                seen.add(candidate.url)
+                out.append(candidate)
+    return out
+
+
 def _gather_material(
     cluster: Cluster, config: Config, client: httpx.Client,
     published: set[str], telemetry: EnrichTelemetry,
@@ -442,7 +534,8 @@ def _gather_material(
     pool = CandidatePool(
         paywalled_domains=config.paywalled_domains, published=published
     )
-    for url in _candidate_urls(cluster, results):
+    candidates = _candidate_urls(cluster, results)
+    for url in candidates:
         pool.add(url)
 
     max_fetches = config.enrichment.max_fetches_per_story
@@ -453,9 +546,33 @@ def _gather_material(
     # Snapshot the fetch order up front: pages can reveal further citation
     # links (e.g. vendor advisories) that become *choosable* mid-loop, but
     # never fetched themselves.
-    for url in [r.url for r in results] + [
-        u for u in pool.urls if u not in result_urls
-    ]:
+    #
+    # Two queues, alternating (see _interleave). `own` is the cluster's own
+    # links -- row links first, then URLs found in summary+raw_html -- and is
+    # the only channel whose citations point at THIS story. `found` is the
+    # search results in rank order.
+    #
+    # Both are filtered by `fetchable`, NOT `admissible`: a page an earlier
+    # digest already linked stays unlinkable but is still worth reading, since
+    # its citations may name a source we have never linked.
+    #
+    # `own` is ordered on two keys, in this order:
+    #   1. row links before URLs scraped out of row text. A row link is an
+    #      article; a scraped URL is as likely to be a tag page or a
+    #      FeedBurner tracker.
+    #   2. within each tier, unpublished before published -- a published page
+    #      was fetched and mined when it was published, so its marginal yield
+    #      is lower than a link we have never opened, and slots are scarce.
+    #
+    # Key 1 has to dominate. Partitioning on publication alone sinks a
+    # re-covered story's own article below every scraped URL, which spends the
+    # `own` half of the budget on junk and leaves the article unread -- undoing
+    # C1 for the exact population the fetch/link split exists to serve.
+    row_links = {u for u in (_row_get(r, "link") for r in cluster.rows) if u}
+    own = [u for u in candidates
+           if u not in result_urls and pool.fetchable(u)]
+    own.sort(key=lambda u: (u not in row_links, not pool.admissible(u)))
+    for url in _interleave(own, [r.url for r in results if pool.fetchable(r.url)]):
         if len(pages) >= max_fetches:
             break
         page = fetch_readable(url, client, config, telemetry)
@@ -471,6 +588,22 @@ def _gather_material(
                 attributions.append(candidate)
         for found in extract_urls(page.text) + [l.url for l in page.links]:
             pool.add(found)
+
+    # Feed raw_html last, so the DETERMINISTIC path is additive: _build_
+    # enrichment takes the first domain_match, and appending means a feed
+    # candidate decides only when fetching yielded none -- the SF R8 case this
+    # channel exists for.
+    #
+    # The model path is not additive and the claim must not be stretched to
+    # cover it. These candidates render into the prompt's attribution block and
+    # their URLs enter the pool, so a story that gets source X today can get Y.
+    # The delta is small (extract_urls already catches most hrefs) but real:
+    # BeautifulSoup unescapes &amp; in query strings where the regex does not.
+    for candidate in _feed_attributions(cluster):
+        if pool.admissible(candidate.url) and candidate.url not in {
+            a.url for a in attributions
+        }:
+            attributions.append(candidate)
 
     # Attributed links are candidates in their own right: the model may only
     # choose URLs from the pool.

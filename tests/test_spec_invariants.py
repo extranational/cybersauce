@@ -123,15 +123,6 @@ def test_control_sf_source_first_presentation(tmp_path):
 
 # --- DRIFT / CAUSE / GAP -----------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"CAUSE — {SPEC_SF} 'Contributing factors': 'The fetch loop orders "
-           "search results first, so max_fetches_per_story is consumed by news; "
-           "citation links land unfetched at the end of candidates.' Named in "
-           "the spec's own root-cause analysis on 2026-08-03 and never "
-           "addressed; enrich.py:445 still orders results first. Measured "
-           "2026-08-31: 553/848 stories harvested zero citations.",
-)
 def test_inv_cluster_coverage_link_is_fetched_despite_a_full_search_page(
         tmp_path, monkeypatch):
     """The cluster's own article must be read even when search returns a full
@@ -180,16 +171,6 @@ def test_inv_sf_r6_deterministic_fallback_requires_exactly_one_candidate(
         f"only when exactly one does (got {result.original_source_url})")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"DRIFT — {SPEC_SF} R4 was validated against STORED FEED HTML: 'Run "
-           "over the 911 corpus items carrying raw_html, 176 of which contain "
-           "anchors: 40 candidates survive all three gates.' But "
-           "sourcing.source_candidates is called in exactly one place "
-           "(enrich.py:456) and only on FETCHED pages — the corpus that proved "
-           "the design is an input production never feeds it. When the outlet "
-           "blocks us (SF R8) the feed HTML is the only channel left.",
-)
 def test_inv_feed_raw_html_is_mined_for_attributed_sources(tmp_path, monkeypatch):
     """The article page 403s; its RSS entry carries the attributed source."""
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
@@ -238,13 +219,6 @@ def test_inv_published_source_is_attributed_by_the_chosen_coverage(
         "publishing it under 'Source:' asserts a citation that does not exist")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"CAUSE — {SPEC_SF} 'Contributing factors': 'websearch.search uses "
-           "freshness=\"pw\", hiding advisories published before the coverage "
-           "citing them.' A primary document by definition predates the "
-           "reporting on it. Named 2026-08-03, still 'pw' in websearch.py:22.",
-)
 def test_inv_search_does_not_hide_documents_older_than_the_coverage():
     default = websearch.search.__defaults__
     freshness = default[-1] if default else None

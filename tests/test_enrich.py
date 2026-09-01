@@ -881,3 +881,278 @@ def test_build_enrichment_requires_string_headline_and_tldr(tmp_path):
         {"headline": 7, "tldr": "T"}, material, _cluster(), _config(tmp_path),
         client, enrich.EnrichTelemetry(),
     ) is None
+
+
+# --- fetch input coverage (2026-08-31-enrichment-input-coverage-design.md) ---
+
+def test_interleave_alternates_starting_with_the_first_queue():
+    assert enrich._interleave(["a1", "a2", "a3"], ["b1", "b2", "b3"]) == [
+        "a1", "b1", "a2", "b2", "a3", "b3"]
+
+
+def test_interleave_drains_the_longer_queue():
+    assert enrich._interleave(["a1", "a2", "a3"], ["b1"]) == [
+        "a1", "b1", "a2", "a3"]
+    assert enrich._interleave(["a1"], ["b1", "b2", "b3"]) == [
+        "a1", "b1", "b2", "b3"]
+
+
+def test_interleave_handles_an_empty_queue():
+    assert enrich._interleave([], ["b1", "b2"]) == ["b1", "b2"]
+    assert enrich._interleave(["a1", "a2"], []) == ["a1", "a2"]
+    assert enrich._interleave([], []) == []
+
+
+def _multi_row_cluster(n):
+    rows = [{"key": f"k{i}", "title": "t", "link": f"https://outlet{i}.test/story",
+             "summary": "", "raw_html": "", "source": "S"} for i in range(n)]
+    return Cluster(label="big-story", impact=9, kind="exploit-activity",
+                   cve_ids=[], keys=[r["key"] for r in rows], rows=rows)
+
+
+def test_a_six_outlet_cluster_still_fetches_search_results(tmp_path, monkeypatch):
+    """C1's starvation guard: cluster.rows is unbounded (triage.py:157), so a
+    coverage-first reorder would let one story eat the whole budget."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    fetched = []
+
+    def handler(request):
+        url = str(request.url)
+        if "brave.com" in url:
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": f"https://res{i}.test/a", "title": "t", "description": "d"}
+                for i in range(5)]}})
+        fetched.append(url)
+        return httpx.Response(200, text="<p>body</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    enrich.enrich_cluster(_multi_row_cluster(6), _enrich_config(tmp_path), client)
+    assert any("outlet" in u for u in fetched), f"no coverage fetched: {fetched}"
+    assert any("res" in u for u in fetched), (
+        f"six outlets starved search of the whole budget: {fetched}")
+
+
+def test_failed_fetches_do_not_consume_the_budget(tmp_path, monkeypatch):
+    """The budget is len(pages) — successes. A cluster whose own links all 403
+    must still spend its full budget on search."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    fetched = []
+
+    def handler(request):
+        url = str(request.url)
+        if "brave.com" in url:
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": f"https://res{i}.test/a", "title": "t", "description": "d"}
+                for i in range(5)]}})
+        fetched.append(url)
+        if "outlet" in url:
+            return httpx.Response(403)
+        return httpx.Response(200, text="<p>body</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    enrich.enrich_cluster(_multi_row_cluster(6), _enrich_config(tmp_path), client)
+    assert any("outlet" in u for u in fetched), (
+        f"dead coverage links were never even attempted: {fetched}")
+    assert len([u for u in fetched if "res" in u]) == 5, (
+        f"dead coverage links stole search's slots: {fetched}")
+
+
+def test_candidate_pool_separates_fetchable_from_admissible():
+    """C2: reading a page and linking it are different permissions. Scheme and
+    paywall are hard security rules and gate both; already-published is
+    editorial dedup and gates linking only."""
+    pool = enrich.CandidatePool(
+        paywalled_domains=["wsj.com"],
+        published={enrich._normalize("https://seen.test/old")},
+    )
+    assert pool.fetchable("https://seen.test/old") is True
+    assert pool.admissible("https://seen.test/old") is False
+    for blocked in ("ftp://vendor.test/a", "javascript:alert(1)",
+                    "https://www.wsj.com/story"):
+        assert pool.fetchable(blocked) is False, blocked
+        assert pool.admissible(blocked) is False, blocked
+
+
+def test_already_published_page_is_read_but_never_chosen(tmp_path, monkeypatch):
+    """The whole point of C2: an earlier digest linked corp.test/story, so it
+    stays unlinkable — but its citations are the only route to a source we
+    have never linked."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    fetched = []
+
+    def handler(request):
+        url = str(request.url)
+        fetched.append(url)
+        return httpx.Response(
+            200, headers={"content-type": "text/html"},
+            text="<p>According to Claroty's report "
+                 "<a href='https://claroty.test/team82.pdf'>on data centers</a>, "
+                 "exposure is widespread.</p>")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": "https://corp.test/story",
+         "original_source_url": None}))
+    result = enrich.enrich_cluster(
+        _cluster(), _enrich_config(tmp_path), client,
+        published={enrich._normalize("https://corp.test/story")})
+
+    assert any("corp.test/story" in u for u in fetched), (
+        f"published page never re-read, so its citations are lost: {fetched}")
+    assert result.best_coverage_url is None, "a published URL must stay unlinkable"
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+
+
+def test_unpublished_links_are_fetched_before_published_ones(tmp_path, monkeypatch):
+    """C2's ordering: a page published in an earlier digest was mined then, so
+    it must not outrank a link we have never opened for a scarce slot."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    fetched = []
+
+    def handler(request):
+        fetched.append(str(request.url))
+        return httpx.Response(200, text="<p>body</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    rows = [{"key": "k1", "title": "t", "link": "https://old.test/seen",
+             "summary": "", "raw_html": "", "source": "S"},
+            {"key": "k2", "title": "t", "link": "https://fresh.test/new",
+             "summary": "", "raw_html": "", "source": "S"}]
+    cluster = Cluster(label="l", impact=9, kind="exploit-activity", cve_ids=[],
+                      keys=["k1", "k2"], rows=rows)
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client,
+                          published={enrich._normalize("https://old.test/seen")})
+    assert fetched.index("https://fresh.test/new") < fetched.index("https://old.test/seen")
+
+
+CLAROTY_FEED = ("<p>According to Claroty's report "
+                "<a href='https://claroty.test/team82.pdf'>on data centers</a>, "
+                "exposure is widespread.</p>")
+
+
+def _feed_cluster(link="https://corp.test/story", raw_html=CLAROTY_FEED):
+    row = {"key": "k1", "title": "t", "link": link, "summary": "",
+           "raw_html": raw_html, "source": "S"}
+    return Cluster(label="l", impact=9, kind="exploit-activity", cve_ids=[],
+                   keys=["k1"], rows=[row])
+
+
+def test_fetched_page_candidates_outrank_feed_mined_ones(tmp_path, monkeypatch):
+    """C3's ordering decision: mining is strictly additive, so a feed candidate
+    decides only when fetching produced none. _build_enrichment takes the FIRST
+    domain_match, so position is the whole mechanism."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    fetched_html = ("<p>According to Microsoft's report "
+                    "<a href='https://microsoft.test/msrc'>the advisory</a>, "
+                    "the bug is exploited.</p>")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text=fetched_html,
+                                 headers={"content-type": "text/html"})))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": "https://corp.test/story",
+         "original_source_url": None}))
+    result = enrich.enrich_cluster(_feed_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://microsoft.test/msrc"
+
+
+def test_feed_rows_without_a_link_are_not_mined(tmp_path, monkeypatch):
+    """Without a base URL the R2 off-host gate passes everything, so a row
+    would admit its own self-links as sources."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    result = enrich.enrich_cluster(_feed_cluster(link=""),
+                                   _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+
+
+def test_feed_mining_survives_malformed_raw_html(tmp_path, monkeypatch):
+    """Nothing in enrichment may raise out of the stage."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    result = enrich.enrich_cluster(
+        _feed_cluster(raw_html="<p><a href='<<>>'>broken</a><<<"),
+        _enrich_config(tmp_path), client)
+    assert result is not None and result.headline == "h"
+
+
+def test_paywalled_feed_citation_is_never_mined(tmp_path, monkeypatch):
+    """fetchable/admissible both reject paywalled hosts; mining goes through
+    admissible like every other candidate."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    html = ("<p>According to Nytimes's report "
+            "<a href='https://nytimes.com/2026/story'>the piece</a>, it is bad.</p>")
+    result = enrich.enrich_cluster(_feed_cluster(raw_html=html),
+                                   _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+
+
+def test_a_published_article_still_outranks_urls_scraped_from_its_own_text(
+        tmp_path, monkeypatch):
+    """The published/unpublished partition must not cross the row-link vs
+    scraped-URL tier. A tag page and a tracking link are not better reads than
+    the article itself, however recently it was published."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    fetched = []
+
+    def handler(request):
+        fetched.append(str(request.url))
+        return httpx.Response(200, text="<p>body</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    row = {"key": "k1", "title": "t", "link": "https://outlet.test/story",
+           "summary": "see https://outlet.test/tag/ransomware and "
+                      "https://feeds.test/track and https://share.test/x",
+           "raw_html": "", "source": "S"}
+    cluster = Cluster(label="l", impact=9, kind="exploit-activity", cve_ids=[],
+                      keys=["k1"], rows=[row])
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client,
+                          published={enrich._normalize("https://outlet.test/story")})
+    assert fetched[0] == "https://outlet.test/story", (
+        f"the article sank below URLs scraped out of its own summary: {fetched}")
+
+
+def test_feed_rows_whose_link_has_no_host_are_not_mined(tmp_path, monkeypatch):
+    """R2 needs a registrable domain, not merely a non-empty string. A 'urn:'
+    or 'tag:' link has no host, so same_site is False for everything and the
+    off-host gate passes the outlet's own related-story rail."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    html = ("<p>According to Outlet's report "
+            "<a href='https://outlet.test/other-story'>here</a>, it is bad.</p>")
+    result = enrich.enrich_cluster(
+        _feed_cluster(link="urn:uuid:9f8e7d", raw_html=html),
+        _enrich_config(tmp_path), client)
+    assert result.original_source_url is None, (
+        "a self-link became a publishable source because the row's link had "
+        "no host for R2 to compare against")
