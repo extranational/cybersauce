@@ -198,6 +198,10 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
 
     text = " ".join(parts)
     spans = sourcing.split_sentences(text)
+    # Every sentence of the page, shared by reference across the page's links:
+    # R5 corroborates a link against organizations named anywhere in the
+    # article, including sentences that carry no link of their own.
+    page_sentences = tuple(sentence for _, _, sentence in spans)
     links: list[sourcing.PageLink] = []
     for offset, url, anchor in pending[:MAX_LINKS_PER_PAGE]:
         sentence = ""
@@ -205,7 +209,8 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
             if start <= offset < end:
                 sentence = candidate
                 break
-        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence))
+        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence,
+                                       page_sentences=page_sentences))
     return text, links
 
 

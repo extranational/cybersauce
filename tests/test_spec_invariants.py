@@ -251,16 +251,6 @@ def test_inv_search_does_not_hide_documents_older_than_the_coverage():
         "past-week freshness excludes the very documents source-first is for")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="GAP — spec silent. SF R3's observed attribution forms were derived "
-           "from five hand-picked articles and omit syndication footers, which "
-           "are the dominant form on aggregators. Reported by user 2026-08-31 "
-           "(Security Boulevard -> flare.io). Corpus 2026-08-31: 658 stored "
-           "items carry a syndication phrase; source_candidates returns a "
-           "source for 0 of them. securityboulevard.com is the 4th-largest "
-           "non-CVE feed at 222 items and is a pure syndication aggregator.",
-)
 @pytest.mark.parametrize("html,expected", [
     ("<p>Read the original post at: "
      "<a href='https://flare.test/snmp-satellite'>flare.test</a></p>",
@@ -274,26 +264,17 @@ def test_inv_search_does_not_hide_documents_older_than_the_coverage():
      "https://easydmarc.test/blog/spam"),
 ])
 def test_inv_syndication_footers_yield_the_original_post(html, expected):
+    """CONTROL since 2026-08-31: syndication footers are a candidate kind of
+    their own, admitted only when they point at a path (sourcing.has_path)."""
     article = "https://securityboulevard.test/2026/08/story/"
     _, links = enrich._text_and_links(html, article)
     got = sourcing.source_candidates(article, links)
     assert [c.url for c in got] == [expected]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"DRIFT — {SPEC_SF} R5: 'Entity recurrence signals that a source "
-           "exists; the link may sit in any sentence mentioning it, not the "
-           "first. In the SecurityWeek article Claroty is named in five "
-           "sentences and only the fifth carries the href. Scan EVERY sentence "
-           "mentioning the entity, not just the first attribution.' "
-           "sourcing.source_candidates reads only link.sentence for both the "
-           "attribution and the entity (sourcing.py:239), so a source named "
-           "upstream of its own link never corroborates and can never be the "
-           "deterministic pick. Probed 2026-08-31: 8 of 39 sourceless stories "
-           "died at this gate with an attributed link already in hand.",
-)
 def test_inv_sf_r5_entity_named_upstream_of_its_link_still_corroborates():
+    """CONTROL since 2026-08-31: gate 3 scans every sentence on the page for the
+    organization, not just the one carrying the href (SF R5)."""
     article = "https://outlet.test/story"
     html = ("<p>Claroty published new research on data-center exposure.</p>"
             "<p>Analysts at the firm identified widespread exposure, detailed "

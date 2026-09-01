@@ -104,18 +104,31 @@ def test_published_split_reports_raw_and_roundup_filtered_rates():
 # docstring). The live-corpus figures they derive from, for context:
 #
 #   12,001 items with raw_html -> 2,649 anchor-bearing -> 1,273 off-host
-#        -> 39 attributed -> 35 corroborated -> 28 domain-match
+#        -> 151 attributed -> 145 corroborated -> 64 domain-match
 #
 # The 2026-08-03 spec measured 911 items, 176 anchor-bearing, 40 surviving all
-# three gates. The corpus is now 13x larger and the survivor count is 39:
-# attribution does not scale with the corpus at all.
+# three gates. The corpus is now 13x larger.
+#
+# Ratcheted 2026-08-31 (fix/sourcing-recall-r5-syndication) from
+# 39/35/28. The two halves of that branch separate cleanly, measured by
+# disabling each in turn over this same fixture:
+#
+#   before (neither)      39 attributed   35 corroborated   28 domain-match
+#   R5 document scan      39              36                31
+#   syndication only     151             144                60
+#   both                 151             145                64
+#
+# R5 cannot move `attributed` even in principle — it widens gate 3 only, so it
+# converts candidates the pipeline already had rather than finding new ones.
+# The recall comes from syndication footers, which were previously unreachable:
+# they are not attribution-shaped, so gate 2 dropped all 112 of them.
 FLOORS = {
     "items": 2649,
     "with_anchor": 2649,
     "off_host": 1273,
-    "attributed": 39,
-    "corroborated": 35,
-    "domain_match": 28,
+    "attributed": 151,
+    "corroborated": 145,
+    "domain_match": 64,
 }
 
 

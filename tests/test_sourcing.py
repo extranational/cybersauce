@@ -216,3 +216,80 @@ def test_source_candidates_marks_domain_match():
     assert got[0].url == "https://tanstack.com/blog/npm-postmortem"
     assert got[0].domain_match is True
     assert got[1].domain_match is False and got[1].corroborated is True
+
+
+# --- S1/S2: syndication footers, admitted only when they name a post.
+# Measured 2026-08-31 over 12,001 corpus items: 114 off-host footer links carry
+# a path and are all real articles; 22 carry none and are all homepages.
+# See docs/superpowers/specs/2026-08-31-syndication-and-r5-recall-design.md
+
+def test_is_syndication_matches_the_generated_footer_forms():
+    assert sourcing.is_syndication("Read the original post at: flare.io")
+    assert sourcing.is_syndication("Originally published at EasyDMARC by Mike.")
+    assert sourcing.is_syndication("The post Why Spam appeared first on EasyDMARC .")
+    assert not sourcing.is_syndication("The post was widely shared afterwards.")
+
+
+def test_has_path_separates_a_post_from_a_bare_host():
+    assert sourcing.has_path("https://easydmarc.com/blog/msp") is True
+    assert sourcing.has_path("https://cyberscoop.com") is False
+    assert sourcing.has_path("https://cyberscoop.com/") is False
+
+
+def test_syndication_footer_naming_a_bare_host_is_not_a_source():
+    """fedscoop/statescoop/defensescoop all footer as 'appeared first on
+    CyberScoop' and yield a naked cyberscoop.com. same_site() cannot catch it —
+    the registrable domains genuinely differ — so the path gate must."""
+    article = "https://fedscoop.test/treasury-tax-code-ot-cyberattacks/"
+    links = [_link("https://cyberscoop.test", "CyberScoop",
+                   "The post Tom Cotton prods Treasury appeared first on CyberScoop .")]
+    assert sourcing.source_candidates(article, links) == []
+
+
+def test_syndication_candidate_is_labelled_by_kind():
+    article = "https://securityboulevard.test/2026/08/story/"
+    links = [_link("https://easydmarc.test/blog/spam", "EasyDMARC",
+                   "The post Why Spam Filtering appeared first on EasyDMARC .")]
+    got = sourcing.source_candidates(article, links)
+    assert [c.kind for c in got] == ["syndication"]
+
+
+def test_attribution_candidate_keeps_the_default_kind():
+    article = "https://outlet.test/story"
+    links = [_link("https://claroty.test/r.pdf", "the report",
+                   "Claroty's report outlines the exposure.")]
+    assert sourcing.source_candidates(article, links)[0].kind == "attribution"
+
+
+# --- S4 (SF R5): gate 3 reads the whole page, not just the link's sentence.
+
+def test_entity_named_in_an_earlier_sentence_corroborates_the_link():
+    article = "https://outlet.test/story"
+    page = ("Claroty published new research on data-center exposure.",
+            "Analysts at the firm identified widespread exposure, "
+            "detailed in the full report .")
+    links = [sourcing.PageLink("https://claroty.test/team82.pdf", "full report",
+                               page[1], page_sentences=page)]
+    got = sourcing.source_candidates(article, links)
+    assert got[0].entity == "Claroty" and got[0].domain_match is True
+
+
+def test_the_links_own_sentence_wins_over_a_page_wide_mention():
+    """Nearest mention first, so the pre-R5 answer survives wherever it existed."""
+    article = "https://outlet.test/story"
+    page = ("Microsoft published an advisory this week.",
+            "Claroty's report outlines the exposure.")
+    links = [sourcing.PageLink("https://claroty.test/team82.pdf", "report",
+                               page[1], page_sentences=page)]
+    assert sourcing.source_candidates(article, links)[0].entity == "Claroty"
+
+
+def test_page_wide_scan_cannot_admit_an_unattributed_link():
+    """R5 widens gate 3 only. A link whose sentence carries no attribution and
+    no footer stays out, however often its owner is named elsewhere."""
+    article = "https://outlet.test/story"
+    page = ("Claroty published new research on data-center exposure.",
+            "The company also sells sensors .")
+    links = [sourcing.PageLink("https://claroty.test/team82.pdf", "sensors",
+                               page[1], page_sentences=page)]
+    assert sourcing.source_candidates(article, links) == []
