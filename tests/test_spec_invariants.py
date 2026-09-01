@@ -53,9 +53,6 @@ from cybersauce.models import Config, EnrichmentConfig
 from cybersauce.pipeline import enrich, render, sourcing, websearch
 from cybersauce.pipeline.triage import Cluster
 
-SPEC_SF = "docs/superpowers/specs/2026-08-03-source-first-enrichment-design.md"
-
-
 # --- fixtures (mirrors tests/test_enrich.py) ---------------------------------
 
 def _config(tmp_path: Path) -> Config:
@@ -402,3 +399,20 @@ def test_inv_the_attribution_block_names_the_page_that_cited_each_link(tmp_path)
             origin="https://corp.test/story")])
     prompt = enrich._build_prompt(_cluster(), material, _enrich_config(tmp_path))
     assert "cited by: https://corp.test/story" in str(prompt)
+
+
+def test_inv_sf_r6_tier2_ambiguity_yields_no_deterministic_pick():
+    """[SP P2] The exactly-one rule governs tier 2 as well. Two domain-matched
+    candidates from pages other than the coverage is still an ambiguous field,
+    and R6 leaves an ambiguous field to the model."""
+    def candidate(url, entity, origin):
+        return sourcing.SourceCandidate(
+            url=url, anchor="a", sentence="s", entity=entity,
+            corroborated=True, domain_match=True, origin=origin)
+
+    pair = [candidate("https://claroty.test/a.pdf", "Claroty", "https://one.test/x"),
+            candidate("https://microsoft.test/b", "Microsoft", "https://two.test/y")]
+    assert enrich._deterministic_source(pair, "https://corp.test/story") is None
+    # ... and exactly one of them, from the same non-coverage page, is taken.
+    assert enrich._deterministic_source(
+        pair[:1], "https://corp.test/story") == "https://claroty.test/a.pdf"
