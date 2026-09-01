@@ -19,10 +19,26 @@ The `reason` on each names its source line and its category:
   CAUSE  — the spec's own root-cause analysis named it; it was never addressed.
   GAP    — the spec is silent and the behavior is wrong in the field.
 
+A drift test can also be RETIRED, when measurement falsifies the requirement
+rather than the code. That is not a way out of a red test: it costs a spec
+decision, recorded here with the numbers that forced it.
+
 Sources:
   docs/superpowers/specs/2026-08-03-source-first-enrichment-design.md   [SF]
   docs/superpowers/specs/2026-07-17-triage-enrichment-design.md         [V03]
   docs/superpowers/specs/2026-08-31-syndication-and-r5-recall-design.md [SYN]
+  docs/superpowers/specs/2026-08-31-source-provenance-design.md         [SP]
+
+Retired 2026-08-31: test_inv_published_source_is_attributed_by_the_chosen_
+coverage asserted the SF frame that a published source is one the chosen
+coverage cites. Falsified as a REQUIREMENT rather than fixed. Measured over
+440 published stories carrying both links, only 22% of sources ever passed
+through the citation channel and 78% were picked from the candidate pool, so
+enforcing it would have nulled most sources and breached both source-rate
+floors (68.0% non-CVE against 0.35, 29.6% CVE against 0.15). [SP] settles
+that `Source:` names the primary document a story is about, not the document
+its coverage cites; provenance ranks and never vetoes.
+test_inv_provenance_ranks_but_never_vetoes asserts the replacement.
 """
 from __future__ import annotations
 
@@ -172,43 +188,6 @@ def test_inv_feed_raw_html_is_mined_for_attributed_sources(tmp_path, monkeypatch
     cluster = _cluster(raw_html=CLAROTY)
     result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
     assert result.original_source_url == "https://claroty.test/team82.pdf"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"DRIFT — {SPEC_SF} is written throughout in the frame of ONE "
-           "article and its own citations ('the article names its own source', "
-           "R2 'the article's own' domain). The implementation accumulates "
-           "attributions across EVERY fetched page (enrich.py:456) and "
-           "SourceCandidate records no origin page, so the pipeline cannot "
-           "enforce the relationship even in principle. Measured 2026-08-31: "
-           "9 of 22 published Source/Coverage pairs (41%) have no citation "
-           "link between them.",
-)
-def test_inv_published_source_is_attributed_by_the_chosen_coverage(
-        tmp_path, monkeypatch):
-    """A citation harvested from some OTHER page is not this coverage's source."""
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if "brave.com" in url:
-            return httpx.Response(200, json={"web": {"results": [
-                {"url": "https://other.test/a", "title": "t", "description": "d"}]}})
-        if "other.test" in url:            # a search hit that cites Claroty
-            return httpx.Response(200, text=CLAROTY,
-                                  headers={"content-type": "text/html"})
-        return httpx.Response(200, text="<p>coverage body, cites nobody</p>",
-                              headers={"content-type": "text/html"})
-
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    # The model picks OUR article as coverage; it cited nothing.
-    monkeypatch.setattr(enrich, "synthesize",
-                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
-    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
-    assert result.original_source_url is None, (
-        "claroty.test was cited by other.test, not by the chosen coverage; "
-        "publishing it under 'Source:' asserts a citation that does not exist")
 
 
 def test_inv_search_does_not_hide_documents_older_than_the_coverage():
