@@ -6,7 +6,12 @@ is reporting on.
 
 The signal is relational, never reputational: a source is a link that leaves
 the outlet's own site, sits in a sentence that attributes the reporting to
-someone, and points at a domain matching the organization the article names.
+someone, and points at a domain matching an organization the article names.
+
+Aggregators make the same claim in a second shape. They do not attribute; they
+append a generated footer — "The post X appeared first on Y" — which names the
+original outright. That is admitted too, but only when it points at a path:
+a footer linking a bare host is naming a sibling publication, not a document.
 Domain allowlists were tried and rejected — a primary source lives anywhere
 (web-assets.claroty.com, jesta.ai), and cisa.gov is simultaneously one of our
 configured news feeds and a legitimate primary source.
@@ -63,12 +68,61 @@ _ATTRIBUTION_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+# Syndication footers. Deliberately NOT folded into _ATTRIBUTION_RE: these are
+# not prose that happens to credit someone, they are fixed template strings a
+# republishing plugin emits verbatim, and they carry a different claim — "this
+# exact article first appeared at that URL" rather than "this reporting is
+# based on that document". Three forms cover 912 of the 12,001 corpus items.
+#
+# "The post" is required rather than matching "appeared first on" bare. A bare
+# arm was tried and measured: it admits exactly one extra item on the corpus,
+# and its only unique survivors are section index pages (easydmarc.com/blog,
+# signmycode.com/resources) rather than articles, because the footers whose
+# prefix gets clipped by sentence splitting are the ones naming a bare host,
+# which has_path rejects anyway. One index page is not worth an unanchored
+# match on a phrase that can occur in ordinary prose.
+_SYNDICATION_RE = re.compile(
+    r"""
+    read\ the\ original\ post\ at
+  | originally\ published\ at
+  | the\ post\ .{0,2000}?\ appeared\ first\ on
+    """,
+    re.IGNORECASE | re.VERBOSE | re.DOTALL,
+)
+
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
 
 
 def is_attribution(sentence: str) -> bool:
     """True when the sentence credits reporting to an outside party."""
     return bool(sentence) and bool(_ATTRIBUTION_RE.search(sentence))
+
+
+def is_syndication(sentence: str) -> bool:
+    """True when the sentence is a republication footer naming the original."""
+    return bool(sentence) and bool(_SYNDICATION_RE.search(sentence))
+
+
+def has_path(url: str) -> bool:
+    """True when the URL addresses a document rather than a bare host.
+
+    The precision gate for syndication, and the whole reason it can be admitted
+    at all. A footer that links a path is naming the original post; a footer
+    that links a bare host is naming a *brand*, and the brand is usually a
+    sibling publication rather than a source — fedscoop, statescoop and
+    defensescoop all footer as "appeared first on CyberScoop" and yield a naked
+    cyberscoop.com, which same_site() cannot catch because the registrable
+    domains genuinely differ.
+
+    Measured 2026-08-31 over the corpus: of 136 off-host syndication links, the
+    114 carrying a path are all real articles and the 22 without one are all
+    homepages — the 5 scoop-network siblings, 16 Security Boulevard vendor
+    homepages of identical shape, and one malformed href. No exceptions in
+    either direction, which is why depth is the whole rule and no
+    network-sibling table is needed.
+    """
+    parsed = urlparse(url)
+    return bool(parsed.netloc) and any(seg for seg in parsed.path.split("/"))
 
 
 def split_sentences(text: str) -> list[tuple[int, int, str]]:
@@ -185,10 +239,19 @@ def rewrite_url(url: str, page_links: list[str] | None = None) -> str:
 
 @dataclass
 class PageLink:
-    """One outbound anchor recovered from a fetched page."""
+    """One outbound anchor recovered from a fetched page.
+
+    `page_sentences` is every sentence of the page the anchor came from, in
+    document order — the same tuple object shared by every link on that page,
+    so carrying it costs one reference each. R5 needs it: the organization a
+    link belongs to is often named in a sentence that carries no link at all,
+    and such a sentence is otherwise invisible here. Defaults empty, which
+    degrades to the pre-R5 behaviour of reading only the link's own sentence.
+    """
     url: str
     anchor: str
     sentence: str
+    page_sentences: tuple[str, ...] = ()
 
 
 @dataclass
@@ -199,6 +262,35 @@ class SourceCandidate:
     entity: str
     corroborated: bool
     domain_match: bool = False
+    kind: str = "attribution"   # or "syndication"
+
+
+def _page_organizations(sentences: tuple[str, ...]) -> list[str]:
+    """Every organization-shaped name on a page, in document order, deduped.
+
+    R5: "the link may sit in any sentence mentioning [the entity], not the
+    first. In the SecurityWeek article Claroty is named in five sentences and
+    only the fifth carries the href." Reading only the link's own sentence
+    means a source named upstream of its own href never corroborates and can
+    never be the deterministic pick.
+
+    Only the DOMAIN arm of corroboration consumes this — see source_candidates.
+    Widening the loose path arm to the whole page was tried and measured: it
+    produced two false positives on the corpus and no true ones. The bare token
+    "Security", lifted from an unrelated sentence, path-matched
+    darkreading.com/identity-access-management-security/..., and "WordPress"
+    path-matched a slcyber.io research post. Both would have reached the model
+    labelled as the organization behind the link. A name has to own the domain
+    to be trusted across a distance.
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+    for sentence in sentences:
+        for name in entities(sentence):
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+    return names
 
 
 def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCandidate]:
@@ -207,38 +299,65 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
     Three deterministic gates, in order:
       1. off-host — kills related-articles, nav, footer, and the outlet's own
          cross-promotion, which is attribution-shaped often enough to matter
-      2. attributed — the containing sentence credits an outside party
-      3. corroborated — an organization named in that sentence matches the URL
+      2. cited — the containing sentence either credits an outside party
+         (attribution) or declares the article a republication of the link
+         (syndication, which additionally must point at a path, not a bare host)
+      3. corroborated — an organization named anywhere on the page matches the URL
 
-    Gate 3 ranks rather than excludes: a source can be named in an earlier
-    sentence than the one carrying the link, so an uncorroborated attributed
-    link is still worth showing the model.
+    Gate 3 ranks rather than excludes: corroboration is evidence about which
+    candidate is best, not a condition of being one, so an uncorroborated
+    attributed link is still worth showing the model.
 
     Ranking within gate 3 puts a domain match above a path-only match, because
     an organization's own domain is far better evidence than its name turning
-    up in someone else's URL slug.
+    up in someone else's URL slug. Syndication candidates take no ranking and no
+    trust privilege: a footer is a strong claim, yet it is the same *sort* of
+    claim the entity rule already scores, and letting it jump the queue would
+    change which candidate the R6 deterministic fallback reaches first. `kind`
+    records which gate admitted a candidate, for measurement and tests; nothing
+    in the pipeline reads it yet, and surfacing it to the model would be a
+    change to the enrich prompt.
+
+    Gate 2's off-host test is what makes syndication safe to admit at all: 776
+    of the 912 corpus items carrying a footer phrase are outlets footering
+    themselves (SecurityWeek, Microsoft, Unit 42, Check Point, Imperva) and
+    never survive gate 1.
     """
     out: list[SourceCandidate] = []
     seen: set[str] = set()
+    page_names: dict[tuple[str, ...], list[str]] = {}
     for link in links:
         if not link.url or same_site(article_url, link.url):
             continue
-        if not is_attribution(link.sentence):
+        syndicated = is_syndication(link.sentence) and has_path(link.url)
+        if not (is_attribution(link.sentence) or syndicated):
             continue
         if link.url in seen:
             continue
         seen.add(link.url)
         entity, corroborated, domain_match = "", False, False
+        # The link's own sentence gets both arms. A name in the URL's path is
+        # weak evidence, but it is evidence about *this* sentence.
         for name in entities(link.sentence):
             if corroborates_domain(name, link.url):
                 entity, corroborated, domain_match = name, True, True
                 break
             if corroborates(name, link.url) and not corroborated:
                 entity, corroborated = name, True  # keep looking for a domain hit
+        # R5: then the rest of the page, domain arm only. A domain hit found at
+        # a distance still outranks a path hit found in the sentence itself.
+        if not domain_match and link.page_sentences:
+            if link.page_sentences not in page_names:
+                page_names[link.page_sentences] = _page_organizations(link.page_sentences)
+            for name in page_names[link.page_sentences]:
+                if corroborates_domain(name, link.url):
+                    entity, corroborated, domain_match = name, True, True
+                    break
         out.append(SourceCandidate(url=link.url, anchor=link.anchor,
                                    sentence=link.sentence, entity=entity,
                                    corroborated=corroborated,
-                                   domain_match=domain_match))
+                                   domain_match=domain_match,
+                                   kind="syndication" if syndicated else "attribution"))
     # domain match, then any corroboration, then the rest — stable within ties
     out.sort(key=lambda c: (not c.domain_match, not c.corroborated))
     return out

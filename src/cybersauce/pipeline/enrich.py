@@ -198,6 +198,16 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
 
     text = " ".join(parts)
     spans = sourcing.split_sentences(text)
+    # Every sentence of the page, shared by reference across the page's links:
+    # R5 corroborates a link against organizations named anywhere in the
+    # article, including sentences that carry no link of their own.
+    #
+    # Bounded to PAGE_CHARS, the same window fetch_readable keeps: past it the
+    # text is neither screened nor shown to the model, so an entity harvested
+    # there would be an attribution the model cannot check and the screener
+    # never saw. On a fetched page that tail is nav, related-story rails and
+    # comment threads.
+    page_sentences = tuple(sentence for _, end, sentence in spans if end <= PAGE_CHARS)
     links: list[sourcing.PageLink] = []
     for offset, url, anchor in pending[:MAX_LINKS_PER_PAGE]:
         sentence = ""
@@ -205,7 +215,8 @@ def _text_and_links(html: str, base_url: str) -> tuple[str, list[sourcing.PageLi
             if start <= offset < end:
                 sentence = candidate
                 break
-        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence))
+        links.append(sourcing.PageLink(url=url, anchor=anchor, sentence=sentence,
+                                       page_sentences=page_sentences))
     return text, links
 
 
