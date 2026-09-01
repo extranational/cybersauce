@@ -219,6 +219,54 @@ def corroborates(entity: str, url: str) -> bool:
 _ARXIV_ABS_RE = re.compile(r"^https?://(?:www\.)?arxiv\.org/abs/(?P<id>\d{4}\.\d{4,5})")
 
 
+# Known-equivalent URL forms, as an IDENTITY table rather than a rewrite.
+# rewrite_url changes what we publish; this only answers whether two URLs are
+# the same thing, so adding an equivalence here can never change a published
+# URL. arXiv is the first entry because it shipped the bug: story
+# llm-agent-context-exfiltration published arxiv.org/html/2608.27800v1 as
+# Coverage and doi.org/10.48550/arxiv.2608.27800 as Source -- one paper, two
+# registrable domains, so same_site() had nothing to compare.
+# Both arms are anchored at BOTH ends of the id. Without a right boundary a
+# 6-digit id -- arXiv's stated expansion -- would prefix-match a 5-digit one
+# and collapse two distinct papers, which here means rejecting a legitimate
+# source as its own coverage. registrable() lowercases the host but not the
+# path, so the path arm needs IGNORECASE as much as the DOI arm does.
+_ARXIV_TAIL = r"(?:v\d+)?(?:\.pdf)?(?:$|[/?#])"
+_ARXIV_PATH_RE = re.compile(
+    rf"^/(?:abs|html|pdf)/(\d{{4}}\.\d{{4,5}}){_ARXIV_TAIL}", re.IGNORECASE)
+_ARXIV_DOI_RE = re.compile(
+    rf"^/10\.48550/arxiv\.(\d{{4}}\.\d{{4,5}}){_ARXIV_TAIL}", re.IGNORECASE)
+
+
+def document_id(url: str) -> str:
+    """Canonical identity for URL forms known to denote ONE document.
+
+    Returns '' when no rule applies, which is the common case; callers must
+    treat '' as "unknown", never as a value that can match another ''.
+    """
+    path = urlparse(url).path
+    host = registrable(url)
+    if host == "arxiv.org":
+        match = _ARXIV_PATH_RE.match(path)
+        if match:
+            return f"arxiv:{match.group(1)}"
+    elif host == "doi.org":
+        match = _ARXIV_DOI_RE.match(path)
+        if match:
+            return f"arxiv:{match.group(1)}"
+    return ""
+
+
+def same_document(a: str, b: str) -> bool:
+    """True when two URLs are known forms of the same document.
+
+    Unknown forms never match, including two unknowns: an empty id means "no
+    rule", not "no document".
+    """
+    ida = document_id(a)
+    return bool(ida) and ida == document_id(b)
+
+
 def rewrite_url(url: str, page_links: list[str] | None = None) -> str:
     """Per-source canonicalization, applied before a URL is published.
 
@@ -263,6 +311,20 @@ class SourceCandidate:
     corroborated: bool
     domain_match: bool = False
     kind: str = "attribution"   # or "syndication"
+    # The page whose markup yielded this candidate. The 2026-08-03 spec is
+    # written in the frame of ONE article and its own citations ("the article
+    # names its own source"); without this field that frame is inexpressible
+    # downstream, because enrichment pools candidates from every page it reads
+    # and, until now, kept no record of which page produced which candidate.
+    # Defaults empty so a hand-built candidate is simply unattributed.
+    origin: str = ""
+    # WHICH READ of `origin` produced this: "page" for a live fetch, "feed"
+    # for the row's stored raw_html. One article read twice yields candidates
+    # sharing an origin but differing here, and the two are not competing
+    # citations -- see enrich._deterministic_source. Set by the caller that
+    # knows the channel (enrich._feed_attributions); sourcing itself only ever
+    # parses markup and cannot tell where the bytes came from.
+    channel: str = "page"
 
 
 def _page_organizations(sentences: tuple[str, ...]) -> list[str]:
@@ -357,7 +419,8 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
                                    sentence=link.sentence, entity=entity,
                                    corroborated=corroborated,
                                    domain_match=domain_match,
-                                   kind="syndication" if syndicated else "attribution"))
+                                   kind="syndication" if syndicated else "attribution",
+                                   origin=article_url))
     # domain match, then any corroboration, then the rest — stable within ties
     out.sort(key=lambda c: (not c.domain_match, not c.corroborated))
     return out

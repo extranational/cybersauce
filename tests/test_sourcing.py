@@ -327,3 +327,76 @@ def test_has_path_ignores_query_and_fragment():
     assert sourcing.has_path("https://cyberscoop.com/#latest") is False
     assert sourcing.has_path("https://cyberscoop.com//") is False
     assert sourcing.has_path("cyberscoop.com/story") is False   # no host parsed
+
+
+def test_source_candidate_records_its_origin_page():
+    """[SP P1] The candidate remembers which page's markup produced it."""
+    article = "https://outlet.test/story"
+    link = sourcing.PageLink(
+        url="https://claroty.test/team82.pdf", anchor="the full report",
+        sentence="According to Claroty's report the exposure is widespread.")
+    got = sourcing.source_candidates(article, [link])
+    assert len(got) == 1
+    assert got[0].origin == article
+
+
+def test_source_candidate_origin_is_per_call_not_per_link():
+    """Two pages citing the same document yield two origins, not one."""
+    link = sourcing.PageLink(
+        url="https://claroty.test/team82.pdf", anchor="report",
+        sentence="According to Claroty's report the exposure is widespread.")
+    a = sourcing.source_candidates("https://one.test/x", [link])[0]
+    b = sourcing.source_candidates("https://two.test/y", [link])[0]
+    assert (a.origin, b.origin) == ("https://one.test/x", "https://two.test/y")
+
+
+def test_document_id_collapses_arxiv_url_forms():
+    """[SP P5] abs/html/pdf and any version suffix are one paper."""
+    for url in ("https://arxiv.org/abs/2608.27800",
+                "https://arxiv.org/html/2608.27800v1",
+                "https://arxiv.org/html/2608.27800v3",
+                "https://arxiv.org/pdf/2608.27800",
+                "https://www.arxiv.org/abs/2608.27800"):
+        assert sourcing.document_id(url) == "arxiv:2608.27800", url
+
+
+def test_document_id_collapses_the_arxiv_doi():
+    """The 10.48550 prefix is arXiv's own DOI namespace; case varies in the wild."""
+    assert sourcing.document_id(
+        "https://doi.org/10.48550/arxiv.2608.27800") == "arxiv:2608.27800"
+    assert sourcing.document_id(
+        "https://doi.org/10.48550/arXiv.2608.27800") == "arxiv:2608.27800"
+
+
+def test_document_id_is_empty_when_no_rule_applies():
+    assert sourcing.document_id("https://claroty.test/team82.pdf") == ""
+    assert sourcing.document_id("https://doi.org/10.1000/other.123") == ""
+    assert sourcing.document_id("not a url") == ""
+
+
+def test_same_document_never_matches_two_unknown_urls():
+    """Empty ids must not collapse everything into one document."""
+    assert sourcing.same_document("https://a.test/x", "https://b.test/y") is False
+    assert sourcing.same_document("https://arxiv.org/abs/2608.27800",
+                                  "https://doi.org/10.48550/arXiv.2608.27800") is True
+
+
+def test_document_id_is_case_insensitive_in_the_path():
+    """registrable() lowercases the host but not the path, so a capitalized
+    /Abs/ would otherwise slip the duplicate guard. The DOI arm already
+    tolerates case; the path arm must match it."""
+    assert sourcing.document_id(
+        "https://ARXIV.org/AbS/2608.27800") == "arxiv:2608.27800"
+
+
+def test_document_id_does_not_collapse_distinct_neighbouring_ids():
+    """No right boundary on the capture would make a 6-digit id (arXiv's
+    stated expansion) a prefix match of a 5-digit one, silently rejecting a
+    legitimate source as its own coverage."""
+    assert sourcing.document_id(
+        "https://arxiv.org/abs/2608.278001") != "arxiv:2608.27800"
+    assert sourcing.document_id(
+        "https://arxiv.org/abs/2608.27800-supplement") != "arxiv:2608.27800"
+    # The forms that ARE the same paper still collapse.
+    assert sourcing.document_id("https://arxiv.org/abs/2608.27800v2") == "arxiv:2608.27800"
+    assert sourcing.document_id("https://arxiv.org/pdf/2608.27800.pdf") == "arxiv:2608.27800"

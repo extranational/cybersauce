@@ -134,9 +134,43 @@ def _host(url: str) -> str:
     return urlparse(url).netloc.removeprefix("www.")
 
 
-def _best_row(cluster: Cluster):
-    """Rows arrive earliest-first. Prefer one that actually carries a link —
-    a linkless row yields a story block with nothing to click."""
+def _best_row(cluster: Cluster, enrichment: Enrichment | None = None):
+    """Rows arrive earliest-first, so a stable scan gives the spec's
+    "tie-break by earliest" for free — never sort.
+
+    SF "Intra-run best-of": "Prefer the row whose article yielded an attributed
+    source, tie-break by earliest." That rule was unimplementable while the
+    signature was _best_row(cluster): nothing in the arguments knew which
+    article yielded the source, because enrichment pooled its candidates across
+    every page it read and kept no origin. Enrichment.source_attributed_by is
+    that missing fact, and it is None whenever the source came from the
+    candidate pool rather than a citation — which is the common case, so this
+    degrades to the ordinary rule rather than replacing it.
+
+    The enrichment=None default is what one_liner passes; it has no enrichment
+    in hand, and the default preserves the pre-existing rule exactly.
+
+    The comparison is raw string equality, which works because
+    enrich._candidate_urls puts row["link"] into the fetch queue verbatim, so
+    a candidate's origin is byte-identical to the row link it came from. That
+    coupling is load-bearing: a trailing-slash variant anywhere in that path
+    costs a match and degrades this to the ordinary rule — a quiet loss of
+    preference, never a wrong row.
+
+    One narrow interaction to know about: when the recency gate drops a stale
+    coverage but the source survives, source_attributed_by can point at the
+    dropped page, and story_block's coverage FALLBACK (which was never gated)
+    will then land on it. The hole predates this rule; what changed is that
+    the fallback now correlates with the dropped page rather than hitting it
+    by chance. Gating the fallback is its own fix.
+    """
+    attributed = enrichment.source_attributed_by if enrichment else None
+    if attributed:
+        for row in cluster.rows:
+            if row["link"] == attributed:
+                return row
+    # Prefer a row that actually carries a link — a linkless row yields a
+    # story block with nothing to click.
     for row in cluster.rows:
         if row["link"]:
             return row
@@ -167,7 +201,7 @@ def via_line(cluster: Cluster) -> str:
 
 
 def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
-    row = _best_row(cluster)
+    row = _best_row(cluster, enrichment)
     if enrichment is not None:
         headline = enrichment.headline
         body = [enrichment.tldr, *(f"• {b}" for b in enrichment.bullets)]

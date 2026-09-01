@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
@@ -356,6 +356,13 @@ class Enrichment:
     best_coverage_url: str | None
     original_source_url: str | None
     sightings: list[Sighting] = field(default_factory=list)
+    # The page whose citation produced original_source_url, when one did.
+    # None for a source the model picked out of the candidate pool, which on
+    # the 2026-08-31 corpus is most of them (only 22% of published sources
+    # ever passed through the citation channel). Provenance ranks and never
+    # vetoes, so this records evidence rather than gating publication.
+    # render._best_row is its consumer.
+    source_attributed_by: str | None = None
 
 
 def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> list[str]:
@@ -511,7 +518,9 @@ def _feed_attributions(cluster: Cluster) -> list[sourcing.SourceCandidate]:
         for candidate in found:
             if candidate.url not in seen:
                 seen.add(candidate.url)
-                out.append(candidate)
+                # sourcing parses markup and cannot know where the bytes came
+                # from; this is the only place that does.
+                out.append(replace(candidate, channel="feed"))
     return out
 
 
@@ -589,16 +598,21 @@ def _gather_material(
         for found in extract_urls(page.text) + [l.url for l in page.links]:
             pool.add(found)
 
-    # Feed raw_html last, so the DETERMINISTIC path is additive: _build_
-    # enrichment takes the first domain_match, and appending means a feed
-    # candidate decides only when fetching yielded none -- the SF R8 case this
-    # channel exists for.
+    # Feed raw_html last, so the DETERMINISTIC path stays additive: a feed
+    # candidate decides only where the live read of that same article yielded
+    # none -- the SF R8 case this channel exists for. That rule used to ride on
+    # position in this list, because _build_enrichment took the first
+    # domain_match; since R6 was scoped by provenance it is enforced by
+    # `channel` in _deterministic_source instead, which is where the count
+    # lives. Appending here now only preserves reading order.
     #
-    # The model path is not additive and the claim must not be stretched to
+    # The model path is NOT additive and the claim must not be stretched to
     # cover it. These candidates render into the prompt's attribution block and
     # their URLs enter the pool, so a story that gets source X today can get Y.
     # The delta is small (extract_urls already catches most hrefs) but real:
     # BeautifulSoup unescapes &amp; in query strings where the regex does not.
+    # That is exactly why superseding happens at the count and not here: a
+    # candidate the live read outranks must still reach the model.
     for candidate in _feed_attributions(cluster):
         if pool.admissible(candidate.url) and candidate.url not in {
             a.url for a in attributions
@@ -625,9 +639,15 @@ def _build_prompt(cluster: Cluster, material: Material, config: Config):
     material_parts += [
         f"[fetched page {url}]\n{text}" for url, text in material.pages
     ]
+    # `cited by` is what lets the model act on the citation edge at all: the
+    # block pools candidates from every page read for this story, so without it
+    # the model cannot tell a source the chosen coverage itself cited from one
+    # an unrelated search hit cited. Measured 2026-08-31, that distinction is
+    # real -- 9 of 22 reachable published pairs had no citation relationship.
     attribution_lines = "\n".join(
         f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
         + (f"\n  names: {c.entity}" if c.corroborated else "")
+        + (f"\n  cited by: {c.origin}" if c.origin else "")
         for c in material.attributions
     ) or "(none)"
     template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")
@@ -642,6 +662,75 @@ def _build_prompt(cluster: Cluster, material: Material, config: Config):
         },
         untrusted={"material", "attributions"},
     )
+
+
+def _duplicates_coverage(url: str | None, coverage: str | None) -> bool:
+    """True when a candidate source is really the coverage again.
+
+    Two ways that happens: the outlet citing itself (same site), and one
+    document reached through two domains' URL forms (an arXiv paper and its
+    10.48550 DOI -- which is how llm-agent-context-exfiltration shipped the
+    same paper as both links). Both hand the reader one page twice under two
+    labels, so both are rejected here rather than in each caller.
+    """
+    if not url or not coverage:
+        return False
+    return (sourcing.same_site(url, coverage)
+            or sourcing.same_document(url, coverage))
+
+
+def _deterministic_source(
+    attributions: list[sourcing.SourceCandidate], coverage: str | None
+) -> str | None:
+    """SF R6, scoped by provenance: take a source without the model only when
+    the field is UNAMBIGUOUS -- exactly one domain-matched candidate.
+
+    Tier 1 is the chosen coverage's own citations, which is the frame the
+    2026-08-03 spec was written in and the scope that makes "exactly one"
+    common rather than rare. One article cites zero, one or two off-host
+    attributed documents; the pooled field across every page read for a story
+    is routinely larger, and the 2026-08-31 syndication/R5 and input-coverage
+    work made it larger still. Implementing "exactly one" against the pool
+    would have turned every recall gain into a source-rate loss.
+
+    Tier 2 is the pooled field, reached only when tier 1 is EMPTY, never when
+    it is ambiguous. Two corroborated candidates cited by the coverage itself
+    is exactly the case R6 leaves to the model, and widening the field there
+    could only produce a less grounded pick from a more ambiguous set. Tier 2
+    exists because provenance RANKS and never vetoes: on the 2026-08-31 corpus
+    only 22% of published sources ever passed through the citation channel, so
+    a coverage-only rule would have nulled the other 78% and breached both
+    source-rate floors.
+
+    Counting is over domain_match, not `corroborated`. R4's measurement
+    narrowed the trusted set to domain matches, so a path-only candidate --
+    a class with a measured false-positive rate (TanStack matching a rival's
+    URL slug) -- neither wins the pick nor suppresses a genuine one.
+
+    One article read twice does not count twice. A row's live page and that
+    row's stored raw_html carry the SAME origin, so without `channel` two
+    reads of one article would look like two competing citations and R6 would
+    refuse a pick that is not actually ambiguous. Where both reads produced a
+    citation for an origin, C3 settles which wins: the live read, whose
+    boilerplate stripping makes its citation set the cleaner of the two. This
+    is a judgment about read quality, not a measured result -- the RSS excerpt
+    is simply a worse view of the same article. Superseding happens HERE, at
+    the count, and never at admission: a candidate the live read outranks
+    still reaches the model, the pool and discovery sightings.
+    """
+    # Normalized on both sides, like the coverage comparison below: a fetch URL
+    # and the row link it came from can differ by a trailing slash, and a miss
+    # here would silently restore the false ambiguity this rule exists to stop.
+    superseded = {_normalize(c.origin) for c in attributions
+                  if c.channel == "page" and c.origin}
+    usable = [c for c in attributions
+              if c.domain_match and not _duplicates_coverage(c.url, coverage)
+              and not (c.channel == "feed" and _normalize(c.origin) in superseded)]
+    key = _normalize(coverage) if coverage else ""
+    own = [c for c in usable if key and c.origin and _normalize(c.origin) == key]
+    if own:
+        return own[0].url if len(own) == 1 else None
+    return usable[0].url if len(usable) == 1 else None
 
 
 def _build_enrichment(
@@ -665,20 +754,20 @@ def _build_enrichment(
 
     coverage = valid_url(parsed.get("best_coverage_url"))
     original = valid_url(parsed.get("original_source_url"))
-    # A "source" on the same site as the coverage is the outlet citing
-    # itself, not a primary document.
-    if original and coverage and sourcing.same_site(original, coverage):
+    # A "source" that is really the coverage again -- the outlet citing itself,
+    # or the same document under another domain's URL form.
+    if _duplicates_coverage(original, coverage):
         original = None
-    # The model declined but the article named a source outright: take it.
-    # Only a domain match qualifies — a path-only match is too loose to
-    # publish unreviewed (it fires on a vendor's name in a rival's slug).
+    # The model declined but an article named a source outright: take it, and
+    # only when the field is unambiguous -- see _deterministic_source.
     if original is None:
-        for candidate in material.attributions:
-            if candidate.domain_match and not (
-                coverage and sourcing.same_site(candidate.url, coverage)
-            ):
-                original = candidate.url
-                break
+        original = _deterministic_source(material.attributions, coverage)
+    # Look up the citing page BEFORE rewrite_url renames the URL out from
+    # under the lookup (arxiv /abs/ -> /html/ is exactly that rename).
+    attributed_by = next(
+        (c.origin for c in material.attributions
+         if c.url == original and c.origin), None) if original else None
+
     page_links = [l for _, text in material.pages for l in extract_urls(text)]
     if original:
         original = sourcing.rewrite_url(original, page_links)
@@ -694,6 +783,8 @@ def _build_enrichment(
     coverage = _gate_recency(
         coverage, material.page_dates, client, config, reference, max_age,
         telemetry)
+    if original is None:
+        attributed_by = None  # the gate dropped the source; its provenance goes too
 
     # Both pools are already paywall-filtered; recording them is free —
     # discovery pays for no extra network calls.
@@ -708,6 +799,7 @@ def _build_enrichment(
         best_coverage_url=coverage,
         original_source_url=original,
         sightings=sightings,
+        source_attributed_by=attributed_by,
     )
 
 

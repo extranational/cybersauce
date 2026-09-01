@@ -158,6 +158,14 @@ Reject a pick sharing a host with `best_coverage_url`. Where exactly one
 entity-corroborated candidate survives, fall back to it deterministically rather
 than emitting null.
 
+**Superseded in part, 2026-08-31.** R6's "exactly one" rule is implemented, but
+scoped by provenance rather than counted against the pooled candidate field —
+see `2026-08-31-source-provenance-design.md`. The same spec settles what a
+published `Source:` link claims: the primary document the story is about, not
+the document the chosen coverage cites. The frame this section is written in
+("the article names its own source") still governs *extraction*; measurement
+showed it cannot gate publication without nulling most sources.
+
 ### R7 — per-source URL rewrites
 
 Rules that are deterministic per source, independent of attribution. arXiv:

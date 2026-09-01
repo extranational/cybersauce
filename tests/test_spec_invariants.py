@@ -19,10 +19,26 @@ The `reason` on each names its source line and its category:
   CAUSE  — the spec's own root-cause analysis named it; it was never addressed.
   GAP    — the spec is silent and the behavior is wrong in the field.
 
+A drift test can also be RETIRED, when measurement falsifies the requirement
+rather than the code. That is not a way out of a red test: it costs a spec
+decision, recorded here with the numbers that forced it.
+
 Sources:
   docs/superpowers/specs/2026-08-03-source-first-enrichment-design.md   [SF]
   docs/superpowers/specs/2026-07-17-triage-enrichment-design.md         [V03]
   docs/superpowers/specs/2026-08-31-syndication-and-r5-recall-design.md [SYN]
+  docs/superpowers/specs/2026-08-31-source-provenance-design.md         [SP]
+
+Retired 2026-08-31: test_inv_published_source_is_attributed_by_the_chosen_
+coverage asserted the SF frame that a published source is one the chosen
+coverage cites. Falsified as a REQUIREMENT rather than fixed. Measured over
+440 published stories carrying both links, only 22% of sources ever passed
+through the citation channel and 78% were picked from the candidate pool, so
+enforcing it would have nulled most sources and breached both source-rate
+floors (68.0% non-CVE against 0.35, 29.6% CVE against 0.15). [SP] settles
+that `Source:` names the primary document a story is about, not the document
+its coverage cites; provenance ranks and never vetoes.
+test_inv_provenance_ranks_but_never_vetoes asserts the replacement.
 """
 from __future__ import annotations
 
@@ -36,9 +52,6 @@ import pytest
 from cybersauce.models import Config, EnrichmentConfig
 from cybersauce.pipeline import enrich, render, sourcing, websearch
 from cybersauce.pipeline.triage import Cluster
-
-SPEC_SF = "docs/superpowers/specs/2026-08-03-source-first-enrichment-design.md"
-
 
 # --- fixtures (mirrors tests/test_enrich.py) ---------------------------------
 
@@ -147,14 +160,6 @@ def test_inv_cluster_coverage_link_is_fetched_despite_a_full_search_page(
         f"coverage page never fetched; budget spent on {fetched}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"DRIFT — {SPEC_SF} R6: 'Where exactly ONE entity-corroborated "
-           "candidate survives, fall back to it deterministically rather than "
-           "emitting null.' enrich.py:527 takes the first domain_match in sort "
-           "order regardless of how many survived, so an ambiguous field is "
-           "resolved by ordering instead of being left to the model.",
-)
 def test_inv_sf_r6_deterministic_fallback_requires_exactly_one_candidate(
         tmp_path, monkeypatch):
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
@@ -180,43 +185,6 @@ def test_inv_feed_raw_html_is_mined_for_attributed_sources(tmp_path, monkeypatch
     cluster = _cluster(raw_html=CLAROTY)
     result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
     assert result.original_source_url == "https://claroty.test/team82.pdf"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=f"DRIFT — {SPEC_SF} is written throughout in the frame of ONE "
-           "article and its own citations ('the article names its own source', "
-           "R2 'the article's own' domain). The implementation accumulates "
-           "attributions across EVERY fetched page (enrich.py:456) and "
-           "SourceCandidate records no origin page, so the pipeline cannot "
-           "enforce the relationship even in principle. Measured 2026-08-31: "
-           "9 of 22 published Source/Coverage pairs (41%) have no citation "
-           "link between them.",
-)
-def test_inv_published_source_is_attributed_by_the_chosen_coverage(
-        tmp_path, monkeypatch):
-    """A citation harvested from some OTHER page is not this coverage's source."""
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if "brave.com" in url:
-            return httpx.Response(200, json={"web": {"results": [
-                {"url": "https://other.test/a", "title": "t", "description": "d"}]}})
-        if "other.test" in url:            # a search hit that cites Claroty
-            return httpx.Response(200, text=CLAROTY,
-                                  headers={"content-type": "text/html"})
-        return httpx.Response(200, text="<p>coverage body, cites nobody</p>",
-                              headers={"content-type": "text/html"})
-
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    # The model picks OUR article as coverage; it cited nothing.
-    monkeypatch.setattr(enrich, "synthesize",
-                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
-    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
-    assert result.original_source_url is None, (
-        "claroty.test was cited by other.test, not by the chosen coverage; "
-        "publishing it under 'Source:' asserts a citation that does not exist")
 
 
 def test_inv_search_does_not_hide_documents_older_than_the_coverage():
@@ -259,3 +227,239 @@ def test_inv_sf_r5_entity_named_upstream_of_its_link_still_corroborates():
     assert got and got[0].domain_match, (
         "entity named one sentence upstream of its own href; R5 requires the "
         f"scan to reach it (got {got})")
+
+
+def test_inv_feed_attribution_origin_is_the_rows_own_link():
+    """[SP P1] A feed candidate's origin is the article the RSS entry is,
+    not the feed. _feed_attributions passes the row link as the base."""
+    cluster = _cluster(raw_html=CLAROTY)
+    got = enrich._feed_attributions(cluster)
+    assert [c.origin for c in got] == ["https://corp.test/story"]
+
+
+def test_inv_the_same_paper_is_not_published_as_both_coverage_and_source(
+        tmp_path, monkeypatch):
+    """[SP P5] Story llm-agent-context-exfiltration shipped Coverage
+    arxiv.org/html/2608.27800v1 and Source doi.org/10.48550/arxiv.2608.27800 --
+    the same paper twice. same_site() waved it through because the registrable
+    domains genuinely differ."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    cluster = _cluster(summary="paper at https://arxiv.org/html/2608.27800v1 "
+                               "doi https://doi.org/10.48550/arxiv.2608.27800")
+    client = _pages({})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: _llm(
+        best_coverage_url="https://arxiv.org/html/2608.27800v1",
+        original_source_url="https://doi.org/10.48550/arxiv.2608.27800"))
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.best_coverage_url == "https://arxiv.org/html/2608.27800v1"
+    assert result.original_source_url is None, (
+        "coverage and source are the same paper under two URL forms")
+
+
+def test_inv_sf_r6_tier1_takes_a_lone_source_cited_by_the_coverage(
+        tmp_path, monkeypatch):
+    """[SP P2] One domain-matched candidate in the coverage's own citations is
+    unambiguous, so R6 takes it without the model."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = _pages({"corp.test": CLAROTY})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+
+
+def test_inv_sf_r6_tier2_reaches_a_source_cited_by_another_page(
+        tmp_path, monkeypatch):
+    """[SP P2] The coverage cites nobody; one domain-matched candidate exists
+    elsewhere in the pool. Provenance RANKS, it does not veto, so tier 2 takes
+    it -- this is the population the retired invariant would have nulled."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "brave.com" in url:
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": "https://other.test/a", "title": "t", "description": "d"}]}})
+        if "other.test" in url:
+            return httpx.Response(200, text=CLAROTY,
+                                  headers={"content-type": "text/html"})
+        return httpx.Response(200, text="<p>coverage body, cites nobody</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+
+
+def test_inv_sf_r6_tier1_ambiguity_does_not_fall_through_to_tier2(
+        tmp_path, monkeypatch):
+    """[SP P2] Two candidates cited by the coverage is the case R6 leaves to
+    the model. Widening to the pool would pick from a MORE ambiguous set."""
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "key")
+    two = ("<p>According to Claroty's report "
+           "<a href='https://claroty.test/a.pdf'>one</a> the risk is high.</p>"
+           "<p>According to Microsoft's report "
+           "<a href='https://microsoft.test/b'>two</a> the risk is high.</p>")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "brave.com" in url:
+            return httpx.Response(200, json={"web": {"results": [
+                {"url": "https://other.test/a", "title": "t", "description": "d"}]}})
+        if "other.test" in url:
+            return httpx.Response(200, text=CLAROTY,
+                                  headers={"content-type": "text/html"})
+        return httpx.Response(200, text=two, headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+
+
+def test_inv_sf_r6_a_path_only_match_does_not_suppress_a_domain_match():
+    """[SP P2, SF R4] Counting is over domain_match. A path-only candidate has
+    a measured false-positive rate, so letting it count as competition would
+    let noise suppress a genuine find."""
+    domain_hit = sourcing.SourceCandidate(
+        url="https://claroty.test/a.pdf", anchor="a", sentence="s",
+        entity="Claroty", corroborated=True, domain_match=True,
+        origin="https://corp.test/story")
+    path_hit = sourcing.SourceCandidate(
+        url="https://rival.test/our-response-to-the-tanstack-worm", anchor="b",
+        sentence="s", entity="TanStack", corroborated=True, domain_match=False,
+        origin="https://corp.test/story")
+    got = enrich._deterministic_source([domain_hit, path_hit],
+                                       "https://corp.test/story")
+    assert got == "https://claroty.test/a.pdf"
+
+
+def test_inv_feed_mining_decides_only_where_the_fetched_read_found_nothing(
+        tmp_path, monkeypatch):
+    """[SP P2 x C3] The row's own article and the row's stored raw_html are the
+    SAME article read twice -- a live fetch and an RSS excerpt. Candidates from
+    both carry the same origin, so counting them as two competing citations
+    would manufacture ambiguity out of one article and suppress R6's pick.
+
+    C3 settled which read wins: 'mining is strictly additive, so a feed
+    candidate decides only when fetching produced none.' Applied per origin:
+    here the fetch of corp.test/story succeeds but yields no attributed link,
+    so the feed's candidate for that same article is what decides."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = _pages({"corp.test": "<p>live page, cites nobody</p>"})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    cluster = _cluster(raw_html=CLAROTY)
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+
+
+def test_inv_source_attributed_by_records_the_citing_page(tmp_path, monkeypatch):
+    """[SP P3] The published enrichment records which page cited the source."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = _pages({"corp.test": CLAROTY})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+    assert result.source_attributed_by == "https://corp.test/story"
+
+
+def test_inv_provenance_ranks_but_never_vetoes(tmp_path, monkeypatch):
+    """[SP] The 2026-08-31 decision: 'Source:' means the primary document this
+    story is about, not the document the coverage cites. A model pick the
+    coverage does not cite still publishes, with no attributing page recorded.
+    This is the assertion that REPLACES the retired invariant."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    cluster = _cluster(summary="advisory at https://vendor.test/advisory")
+    client = _pages({"corp.test": "<p>coverage body, cites nobody</p>"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: _llm(
+        best_coverage_url="https://corp.test/story",
+        original_source_url="https://vendor.test/advisory"))
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://vendor.test/advisory"
+    assert result.source_attributed_by is None
+
+
+def test_inv_the_attribution_block_names_the_page_that_cited_each_link(tmp_path):
+    """[SP P6] prompts/enrich.md told the model the block was 'extracted from
+    the coverage's own citations'. It never was -- it pools every page read for
+    the story. The model can only prefer the coverage's own citations if it can
+    see which page cited what."""
+    material = enrich.Material(
+        pool=enrich.CandidatePool(paywalled_domains=[], published=set()),
+        results=[], pages=[], page_dates={},
+        attributions=[sourcing.SourceCandidate(
+            url="https://claroty.test/team82.pdf", anchor="the full report",
+            sentence="According to Claroty's report exposure is widespread.",
+            entity="Claroty", corroborated=True, domain_match=True,
+            origin="https://corp.test/story")])
+    prompt = enrich._build_prompt(_cluster(), material, _enrich_config(tmp_path))
+    assert "cited by: https://corp.test/story" in str(prompt)
+
+
+def test_inv_sf_r6_tier2_ambiguity_yields_no_deterministic_pick():
+    """[SP P2] The exactly-one rule governs tier 2 as well. Two domain-matched
+    candidates from pages other than the coverage is still an ambiguous field,
+    and R6 leaves an ambiguous field to the model."""
+    def candidate(url, entity, origin):
+        return sourcing.SourceCandidate(
+            url=url, anchor="a", sentence="s", entity=entity,
+            corroborated=True, domain_match=True, origin=origin)
+
+    pair = [candidate("https://claroty.test/a.pdf", "Claroty", "https://one.test/x"),
+            candidate("https://microsoft.test/b", "Microsoft", "https://two.test/y")]
+    assert enrich._deterministic_source(pair, "https://corp.test/story") is None
+    # ... and exactly one of them, from the same non-coverage page, is taken.
+    assert enrich._deterministic_source(
+        pair[:1], "https://corp.test/story") == "https://claroty.test/a.pdf"
+
+
+def test_inv_a_superseded_feed_candidate_still_reaches_the_model(tmp_path, monkeypatch):
+    """The live read supersedes the RSS excerpt for the DETERMINISTIC COUNT
+    only. The feed candidate must still reach the prompt, the candidate pool
+    and discovery sightings -- narrowing those was never what R6 asked for, and
+    the pool delta is real: BeautifulSoup unescapes &amp; in query strings
+    where extract_urls' regex does not, so this URL is otherwise unreachable."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    live = ("<p>According to Microsoft's report "
+            "<a href='https://microsoft.test/msrc'>the advisory</a>, "
+            "the bug is exploited.</p>")
+    feed = ("<p>According to Claroty's report "
+            "<a href='https://claroty.test/rep?a=1&amp;b=2'>on data centers</a>, "
+            "exposure is widespread.</p>")
+    captured = {}
+    monkeypatch.setattr(enrich, "synthesize", lambda prompt, *a, **k: (
+        captured.update(prompt=str(prompt)),
+        _llm(best_coverage_url="https://corp.test/story"))[1])
+    result = enrich.enrich_cluster(_cluster(raw_html=feed),
+                                   _enrich_config(tmp_path), _pages({"corp.test": live}))
+    # The live read wins the deterministic pick -- C3's rule, per origin.
+    assert result.original_source_url == "https://microsoft.test/msrc"
+    # ...but the superseded candidate is still offered to the model.
+    assert "https://claroty.test/rep?a=1&b=2" in captured["prompt"]
+    assert "cited by: https://corp.test/story" in captured["prompt"]
+    assert "https://claroty.test/rep?a=1&b=2" in {s.url for s in result.sightings}
+
+
+def test_inv_a_gate_dropped_source_takes_its_provenance_with_it(tmp_path, monkeypatch):
+    """[SP P3] source_attributed_by must never outlive the source it describes.
+    It is the one field on this branch that can leave a false record: a page
+    recorded as having cited a URL we did not publish."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    # The cited page is a year older than the cluster reference: the recency
+    # gate drops the source after attributed_by has already been captured.
+    stale = ("<meta property='article:published_time' content='2020-01-01T00:00:00Z'>"
+             "<p>stale advisory</p>")
+    client = _pages({"corp.test": CLAROTY, "claroty.test": stale})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    rows = [{"key": "k1", "title": "Story", "link": "https://corp.test/story",
+             "summary": "", "raw_html": "", "source": "Outlet",
+             "published": "2026-08-30T00:00:00Z"}]
+    result = enrich.enrich_cluster(_cluster(rows=rows), _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+    assert result.source_attributed_by is None
