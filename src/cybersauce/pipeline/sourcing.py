@@ -74,18 +74,20 @@ _ATTRIBUTION_RE = re.compile(
 # exact article first appeared at that URL" rather than "this reporting is
 # based on that document". Three forms cover 912 of the 12,001 corpus items.
 #
-# The bare "appeared first on" arm exists because sentence splitting sometimes
-# clips the "The post <title>" prefix on titles containing their own full stop;
-# it recovers 4 real footers (defensescoop, D3 Security, ColorTokens) and costs
-# nothing, because everything else it admits is a bare host that has_path
-# rejects below.
+# "The post" is required rather than matching "appeared first on" bare. A bare
+# arm was tried and measured: it admits exactly one extra item on the corpus,
+# and its only unique survivors are section index pages (easydmarc.com/blog,
+# signmycode.com/resources) rather than articles, because the footers whose
+# prefix gets clipped by sentence splitting are the ones naming a bare host,
+# which has_path rejects anyway. One index page is not worth an unanchored
+# match on a phrase that can occur in ordinary prose.
 _SYNDICATION_RE = re.compile(
     r"""
     read\ the\ original\ post\ at
   | originally\ published\ at
-  | appeared\ first\ on
+  | the\ post\ .{0,2000}?\ appeared\ first\ on
     """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.DOTALL,
 )
 
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
@@ -119,7 +121,8 @@ def has_path(url: str) -> bool:
     either direction, which is why depth is the whole rule and no
     network-sibling table is needed.
     """
-    return any(segment for segment in urlparse(url).path.split("/"))
+    parsed = urlparse(url)
+    return bool(parsed.netloc) and any(seg for seg in parsed.path.split("/"))
 
 
 def split_sentences(text: str) -> list[tuple[int, int, str]]:
@@ -262,8 +265,8 @@ class SourceCandidate:
     kind: str = "attribution"   # or "syndication"
 
 
-def _named_organizations(link: PageLink) -> list[str]:
-    """Organizations that could own `link`, nearest mention first.
+def _page_organizations(sentences: tuple[str, ...]) -> list[str]:
+    """Every organization-shaped name on a page, in document order, deduped.
 
     R5: "the link may sit in any sentence mentioning [the entity], not the
     first. In the SecurityWeek article Claroty is named in five sentences and
@@ -271,16 +274,21 @@ def _named_organizations(link: PageLink) -> list[str]:
     means a source named upstream of its own href never corroborates and can
     never be the deterministic pick.
 
-    The link's own sentence still goes first, so the nearest mention wins ties
-    and the pre-R5 answer is preserved wherever it existed. The rest of the
-    page follows in document order. Widening the scan cannot widen the
-    candidate set — gates 1 and 2 have already run — so this only moves
-    candidates rightward along the corroboration scale.
+    Only the DOMAIN arm of corroboration consumes this — see source_candidates.
+    Widening the loose path arm to the whole page was tried and measured: it
+    produced two false positives on the corpus and no true ones. The bare token
+    "Security", lifted from an unrelated sentence, path-matched
+    darkreading.com/identity-access-management-security/..., and "WordPress"
+    path-matched a slcyber.io research post. Both would have reached the model
+    labelled as the organization behind the link. A name has to own the domain
+    to be trusted across a distance.
     """
     names: list[str] = []
-    for sentence in (link.sentence, *link.page_sentences):
+    seen: set[str] = set()
+    for sentence in sentences:
         for name in entities(sentence):
-            if name not in names:
+            if name not in seen:
+                seen.add(name)
                 names.append(name)
     return names
 
@@ -296,17 +304,19 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
          (syndication, which additionally must point at a path, not a bare host)
       3. corroborated — an organization named anywhere on the page matches the URL
 
-    Gate 3 ranks rather than excludes: a source can be named in an earlier
-    sentence than the one carrying the link, so an uncorroborated attributed
-    link is still worth showing the model.
+    Gate 3 ranks rather than excludes: corroboration is evidence about which
+    candidate is best, not a condition of being one, so an uncorroborated
+    attributed link is still worth showing the model.
 
     Ranking within gate 3 puts a domain match above a path-only match, because
     an organization's own domain is far better evidence than its name turning
-    up in someone else's URL slug. Syndication candidates carry `kind` for the
-    model's benefit but take no ranking privilege: a footer is a strong claim,
-    yet it is the same *sort* of claim the entity rule already scores, and
-    letting it jump the queue would change which candidate the R6 deterministic
-    fallback reaches first.
+    up in someone else's URL slug. Syndication candidates take no ranking and no
+    trust privilege: a footer is a strong claim, yet it is the same *sort* of
+    claim the entity rule already scores, and letting it jump the queue would
+    change which candidate the R6 deterministic fallback reaches first. `kind`
+    records which gate admitted a candidate, for measurement and tests; nothing
+    in the pipeline reads it yet, and surfacing it to the model would be a
+    change to the enrich prompt.
 
     Gate 2's off-host test is what makes syndication safe to admit at all: 776
     of the 912 corpus items carrying a footer phrase are outlets footering
@@ -315,6 +325,7 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
     """
     out: list[SourceCandidate] = []
     seen: set[str] = set()
+    page_names: dict[tuple[str, ...], list[str]] = {}
     for link in links:
         if not link.url or same_site(article_url, link.url):
             continue
@@ -325,12 +336,23 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
             continue
         seen.add(link.url)
         entity, corroborated, domain_match = "", False, False
-        for name in _named_organizations(link):
+        # The link's own sentence gets both arms. A name in the URL's path is
+        # weak evidence, but it is evidence about *this* sentence.
+        for name in entities(link.sentence):
             if corroborates_domain(name, link.url):
                 entity, corroborated, domain_match = name, True, True
                 break
             if corroborates(name, link.url) and not corroborated:
                 entity, corroborated = name, True  # keep looking for a domain hit
+        # R5: then the rest of the page, domain arm only. A domain hit found at
+        # a distance still outranks a path hit found in the sentence itself.
+        if not domain_match and link.page_sentences:
+            if link.page_sentences not in page_names:
+                page_names[link.page_sentences] = _page_organizations(link.page_sentences)
+            for name in page_names[link.page_sentences]:
+                if corroborates_domain(name, link.url):
+                    entity, corroborated, domain_match = name, True, True
+                    break
         out.append(SourceCandidate(url=link.url, anchor=link.anchor,
                                    sentence=link.sentence, entity=entity,
                                    corroborated=corroborated,

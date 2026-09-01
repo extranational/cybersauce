@@ -22,6 +22,7 @@ The `reason` on each names its source line and its category:
 Sources:
   docs/superpowers/specs/2026-08-03-source-first-enrichment-design.md   [SF]
   docs/superpowers/specs/2026-07-17-triage-enrichment-design.md         [V03]
+  docs/superpowers/specs/2026-08-31-syndication-and-r5-recall-design.md [SYN]
 """
 from __future__ import annotations
 

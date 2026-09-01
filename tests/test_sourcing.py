@@ -293,3 +293,37 @@ def test_page_wide_scan_cannot_admit_an_unattributed_link():
     links = [sourcing.PageLink("https://claroty.test/team82.pdf", "sensors",
                                page[1], page_sentences=page)]
     assert sourcing.source_candidates(article, links) == []
+
+
+def test_page_wide_scan_does_not_corroborate_on_a_path_only_match():
+    """Corpus FP, 2026-08-31: the bare token "Security", lifted from a sentence
+    about alert triage, path-matched
+    darkreading.com/identity-access-management-security/... and would have
+    reached the model labelled as the organization behind the link. Only the
+    domain arm is trusted across a distance; the path arm stays in the link's
+    own sentence."""
+    article = "https://securityboulevard.test/2026/08/what-is-posture-management/"
+    page = ("Detecting an alert takes hours. Security teams struggle .",
+            "According to a report, identity risk is rising .")
+    links = [sourcing.PageLink(
+        "https://darkreading.test/identity-access-management-security/predictions",
+        "predictions", page[1], page_sentences=page)]
+    got = sourcing.source_candidates(article, links)
+    assert got, "gate 2 still admits it — this is about corroboration only"
+    assert got[0].corroborated is False and got[0].entity == ""
+
+
+def test_path_only_match_in_the_links_own_sentence_still_corroborates():
+    """The narrow arm is kept where it is evidence about *this* sentence."""
+    article = "https://outlet.test/story"
+    links = [_link("https://github.test/volexity/threat-intel", "repo",
+                   "According to Volexity, the implant persists.")]
+    got = sourcing.source_candidates(article, links)
+    assert got[0].corroborated is True and got[0].domain_match is False
+
+
+def test_has_path_ignores_query_and_fragment():
+    assert sourcing.has_path("https://cyberscoop.com/?utm_source=rss") is False
+    assert sourcing.has_path("https://cyberscoop.com/#latest") is False
+    assert sourcing.has_path("https://cyberscoop.com//") is False
+    assert sourcing.has_path("cyberscoop.com/story") is False   # no host parsed
