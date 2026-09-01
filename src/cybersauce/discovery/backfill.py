@@ -19,9 +19,11 @@ from cybersauce.pipeline import websearch
 # Brave's free tier is roughly one query per second.
 SLEEP_SECONDS = 1.0
 
-# The live path uses 'pw' (past week). Replaying stories older than that under
-# the same filter would return nothing — this is the whole reason backfill
-# cannot simply call the live code path.
+# Past month. The live path used to be 'pw' and this constant existed to widen
+# past it; since 2026-08-31 the live default is 'pm' too and the two have
+# converged. The knob stays separate because the populations are: backfill
+# replays stories after the fact and may need to widen further, which must not
+# drag the live path's coverage selection out with it.
 BACKFILL_FRESHNESS = "pm"
 
 # SQLite treats `LIMIT -1` as "no limit," and argparse happily accepts a
