@@ -1108,3 +1108,51 @@ def test_paywalled_feed_citation_is_never_mined(tmp_path, monkeypatch):
     result = enrich.enrich_cluster(_feed_cluster(raw_html=html),
                                    _enrich_config(tmp_path), client)
     assert result.original_source_url is None
+
+
+def test_a_published_article_still_outranks_urls_scraped_from_its_own_text(
+        tmp_path, monkeypatch):
+    """The published/unpublished partition must not cross the row-link vs
+    scraped-URL tier. A tag page and a tracking link are not better reads than
+    the article itself, however recently it was published."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    fetched = []
+
+    def handler(request):
+        fetched.append(str(request.url))
+        return httpx.Response(200, text="<p>body</p>",
+                              headers={"content-type": "text/html"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    row = {"key": "k1", "title": "t", "link": "https://outlet.test/story",
+           "summary": "see https://outlet.test/tag/ransomware and "
+                      "https://feeds.test/track and https://share.test/x",
+           "raw_html": "", "source": "S"}
+    cluster = Cluster(label="l", impact=9, kind="exploit-activity", cve_ids=[],
+                      keys=["k1"], rows=[row])
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client,
+                          published={enrich._normalize("https://outlet.test/story")})
+    assert fetched[0] == "https://outlet.test/story", (
+        f"the article sank below URLs scraped out of its own summary: {fetched}")
+
+
+def test_feed_rows_whose_link_has_no_host_are_not_mined(tmp_path, monkeypatch):
+    """R2 needs a registrable domain, not merely a non-empty string. A 'urn:'
+    or 'tag:' link has no host, so same_site is False for everything and the
+    off-host gate passes the outlet's own related-story rail."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: json.dumps(
+        {"headline": "h", "tldr": "s", "bullets": ["b"],
+         "best_coverage_url": None, "original_source_url": None}))
+    html = ("<p>According to Outlet's report "
+            "<a href='https://outlet.test/other-story'>here</a>, it is bad.</p>")
+    result = enrich.enrich_cluster(
+        _feed_cluster(link="urn:uuid:9f8e7d", raw_html=html),
+        _enrich_config(tmp_path), client)
+    assert result.original_source_url is None, (
+        "a self-link became a publishable source because the row's link had "
+        "no host for R2 to compare against")

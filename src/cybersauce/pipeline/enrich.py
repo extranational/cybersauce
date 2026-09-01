@@ -279,8 +279,10 @@ def fetch_readable(
 class Sighting:
     """One outside-corpus URL seen while enriching a story.
 
-    origin is 'result' (a search hit) or 'citation' (a link the fetched page
-    attributed as its source). Both pools are already paywall-filtered.
+    origin is 'result' (a search hit) or 'citation' (a link attributed as a
+    source -- by a fetched page, or since 2026-08-31 by the cluster's own feed
+    raw_html; the two share the label). Both pools are already
+    paywall-filtered, and attributions additionally passed pool.admissible.
     """
     url: str
     origin: str
@@ -306,9 +308,13 @@ class CandidatePool:
 
     Separating them is what lets enrichment re-read a page an earlier digest
     already linked, whose citations may name a primary document we have never
-    linked. Nothing can be re-published as a result: the pool still gates
-    membership and _build_enrichment.valid_url() still requires it, so a
-    re-read page contributes citations and nothing else."""
+    linked. What that page cannot do is come back: the pool still gates
+    membership and _build_enrichment.valid_url() still requires it, so the URL
+    itself can never be chosen as coverage or source again. What it DOES
+    contribute -- citations, outbound links, its readable text in the prompt,
+    a publish date -- passes exactly the same admission and screening as any
+    other fetched page. The invariant is about the re-read URL, not about
+    limiting what reading it yields."""
     paywalled_domains: list[str]
     published: set[str]  # normalized per store._normalize_url
     urls: list[str] = field(default_factory=list)
@@ -488,16 +494,21 @@ def _feed_attributions(cluster: Cluster) -> list[sourcing.SourceCandidate]:
     out: list[sourcing.SourceCandidate] = []
     seen: set[str] = set()
     for row in cluster.rows:
-        base = (_row_get(row, "link") or "").strip()
-        raw = _row_get(row, "raw_html") or ""
-        if not base or not raw:
-            continue
         try:
+            base = (_row_get(row, "link") or "").strip()
+            raw = _row_get(row, "raw_html") or ""
+            # A registrable HOST, not merely a non-empty string: R2 compares
+            # registrable domains, and registrable("") is "", so a link with
+            # no host (urn:, tag:, a bare path) makes same_site False for
+            # every url and the off-host gate passes the outlet's own
+            # related-story rail straight through to the R6 fallback.
+            if not sourcing.registrable(base) or not raw:
+                continue
             _, links = _text_and_links(raw, base)
-            candidates = sourcing.source_candidates(base, links)
+            found = sourcing.source_candidates(base, links)
         except Exception:  # noqa: BLE001 -- malformed feed html is just no candidates
             continue
-        for candidate in candidates:
+        for candidate in found:
             if candidate.url not in seen:
                 seen.add(candidate.url)
                 out.append(candidate)
@@ -523,7 +534,8 @@ def _gather_material(
     pool = CandidatePool(
         paywalled_domains=config.paywalled_domains, published=published
     )
-    for url in _candidate_urls(cluster, results):
+    candidates = _candidate_urls(cluster, results)
+    for url in candidates:
         pool.add(url)
 
     max_fetches = config.enrichment.max_fetches_per_story
@@ -542,13 +554,24 @@ def _gather_material(
     #
     # Both are filtered by `fetchable`, NOT `admissible`: a page an earlier
     # digest already linked stays unlinkable but is still worth reading, since
-    # its citations may name a source we have never linked. Within `own`,
-    # unpublished links go first -- a published page was fetched and mined
-    # when it was published, so its marginal yield is lower than a link we
-    # have never opened, and slots are scarce.
-    own = [u for u in _candidate_urls(cluster, results)
+    # its citations may name a source we have never linked.
+    #
+    # `own` is ordered on two keys, in this order:
+    #   1. row links before URLs scraped out of row text. A row link is an
+    #      article; a scraped URL is as likely to be a tag page or a
+    #      FeedBurner tracker.
+    #   2. within each tier, unpublished before published -- a published page
+    #      was fetched and mined when it was published, so its marginal yield
+    #      is lower than a link we have never opened, and slots are scarce.
+    #
+    # Key 1 has to dominate. Partitioning on publication alone sinks a
+    # re-covered story's own article below every scraped URL, which spends the
+    # `own` half of the budget on junk and leaves the article unread -- undoing
+    # C1 for the exact population the fetch/link split exists to serve.
+    row_links = {u for u in (_row_get(r, "link") for r in cluster.rows) if u}
+    own = [u for u in candidates
            if u not in result_urls and pool.fetchable(u)]
-    own.sort(key=lambda u: not pool.admissible(u))  # stable: unpublished first
+    own.sort(key=lambda u: (u not in row_links, not pool.admissible(u)))
     for url in _interleave(own, [r.url for r in results if pool.fetchable(r.url)]):
         if len(pages) >= max_fetches:
             break
@@ -566,11 +589,16 @@ def _gather_material(
         for found in extract_urls(page.text) + [l.url for l in page.links]:
             pool.add(found)
 
-    # Feed raw_html last, so mining is strictly additive: every source the
-    # pipeline picked before it still picks, and a feed candidate decides only
-    # when fetching yielded none -- the SF R8 case this channel exists for.
-    # _build_enrichment takes the FIRST domain_match, so position is the whole
-    # mechanism.
+    # Feed raw_html last, so the DETERMINISTIC path is additive: _build_
+    # enrichment takes the first domain_match, and appending means a feed
+    # candidate decides only when fetching yielded none -- the SF R8 case this
+    # channel exists for.
+    #
+    # The model path is not additive and the claim must not be stretched to
+    # cover it. These candidates render into the prompt's attribution block and
+    # their URLs enter the pool, so a story that gets source X today can get Y.
+    # The delta is small (extract_urls already catches most hrefs) but real:
+    # BeautifulSoup unescapes &amp; in query strings where the regex does not.
     for candidate in _feed_attributions(cluster):
         if pool.admissible(candidate.url) and candidate.url not in {
             a.url for a in attributions

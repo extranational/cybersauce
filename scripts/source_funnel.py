@@ -191,6 +191,9 @@ def report(conn) -> None:
     print("  Production reads this channel since 2026-08-31")
     print("  (enrich._feed_attributions). Until then these gates ran only on")
     print("  FETCHED pages and this column was measured but never used.")
+    print("  Live reach is far narrower than these totals: only rows in")
+    print("  clusters that reach enrichment are mined, and 848 of 7,655")
+    print("  clusters ever did. See CITATION CHANNEL below for the real yield.")
     print()
     previous = None
     for stage in STAGES:
@@ -271,9 +274,17 @@ def citation_channel(conn) -> dict:
     come back from the network, so no offline corpus can price them.
 
     Stories are matched to their items through items.cluster, rebuilding the
-    fingerprint the way stories.fingerprint does. The join is lossy -- the
-    label is LLM-written and drifts between runs -- so `unmatched` is reported
-    rather than absorbed into the denominator.
+    fingerprint the way stories.fingerprint does. The join is loose in two
+    ways, both stated rather than absorbed:
+
+      - It misses. The label is LLM-written and drifts between runs, so some
+        stories match no cluster. Counted and printed as `unmatched`, never
+        folded into the denominator.
+      - It over-collects. `grouped` keys on items.cluster across ALL runs, so
+        a matched cluster can carry rows ingested after the story was
+        enriched, and a fingerprint collision silently keeps the last cluster.
+        Both bias `gains` upward by an amount this script cannot bound, so
+        read it as a ceiling, not a point estimate.
     """
     from cybersauce.pipeline.stories import fingerprint
     from cybersauce.pipeline.triage import Cluster

@@ -139,10 +139,18 @@ membership, and `_build_enrichment.valid_url()` still requires pool membership,
 so a re-read page can contribute only *citations we have never linked*. Fetched
 pages continue through the full screen in `fetch_readable`.
 
-Within `own`, admissible URLs sort ahead of merely-fetchable ones (a stable
-partition, not a re-sort). A page published in an earlier digest was fetched and
-mined then; its marginal citation yield is lower than a link we have never
-opened, so it should not outrank one for a scarce slot.
+Within `own`, the order is two keys deep: row links before URLs scraped out of
+row text, and within each tier unpublished before published. A page published in
+an earlier digest was fetched and mined then, so its marginal yield is lower
+than a link we have never opened.
+
+**The tier key has to dominate, and the first draft got this wrong.** Sorting on
+publication alone sinks a re-covered story's own article below every scraped
+URL — a tag page, a FeedBurner tracker, a share link — spending the `own` half
+of the budget on junk and leaving the article unread. That silently undoes C1
+for exactly the population C2 exists to serve. Caught in review, fixed, and
+covered by
+`test_a_published_article_still_outranks_urls_scraped_from_its_own_text`.
 
 This also removes an inconsistency rather than adding one. Search results are
 *already* exempt: today's loop fetches `[r.url for r in results]` directly,
@@ -164,12 +172,21 @@ existing `pool.add()` sweep picks them up unchanged.
 
 **Ordering: after fetched pages, deliberately.** `_build_enrichment` takes the
 *first* `domain_match` as its R6 deterministic fallback, so position decides
-outcomes. Appending is strictly additive: every source the pipeline picks today
-it still picks, and a feed candidate decides only when fetching yielded nothing
-— which is precisely the R8 case (403) this channel exists for. Putting the feed
-first is arguably truer to SF's frame ("the article names its own source") but
-would flip the source on stories that already have one, which is a change this
-branch has no measurement to justify.
+outcomes. Appending makes **the deterministic path** additive: a feed candidate
+decides only when fetching yielded nothing — precisely the R8 case (403) this
+channel exists for.
+
+**The model path is not additive, and the claim must not be stretched to cover
+it.** Feed candidates render into the prompt's attribution block and their URLs
+enter the pool, so a story that gets source X today can get Y. The delta is
+small — `extract_urls` already catches most hrefs and relative self-links die at
+`admissible` — but not zero: BeautifulSoup unescapes `&amp;` in query strings
+where the regex does not. `citation_channel()` measures only the 601
+zero-citation stories, so this flip risk on the other 247 is unmeasured.
+
+Feed-first ordering would enlarge exactly that risk rather than introduce it,
+which is why it stays rejected: the argument is one of degree, and this branch
+has no measurement that would justify the larger dose.
 
 **Rows with no `link` are skipped.** `same_site("", url)` is False for every
 url, because `registrable("")` returns `""` and `same_site` requires a non-empty
@@ -295,7 +312,21 @@ for it would be invented.
 
 ## Out of scope
 
-- Bounding total fetch *attempts* (pre-existing; C1 neither helps nor worsens).
+- Bounding total fetch *attempts*. Pre-existing and unchanged in kind, but note
+  C2 grows the attemptable *set*: a previously-published URL was filtered out of
+  `pool.urls` entirely and is now reachable. Attempts stay bounded only by the
+  candidate list's length.
+- `sourcing.rewrite_url`'s output is not re-checked against the pool, so an
+  arXiv `/abs/` rewrite can yield a URL that never passed `admissible`.
+  Pre-existing and narrow (arXiv-only, deterministic), but C2 slightly widens
+  the `page_links` it draws from. Recorded so it is a known hole rather than a
+  discovered one.
+- `test_inv_published_source_is_attributed_by_the_chosen_coverage` stays red,
+  and C1 will likely make the gap it documents **wider**: a non-coverage page
+  is now fetched on nearly every story, so more citations are harvested from
+  pages that are not the chosen coverage. The 41% mismatch it records should be
+  expected to grow at the next measurement. That is the invariant doing its
+  job, not this change regressing.
 - `count=5`, and every other paid-API cost knob.
 - The two out-of-scope drift invariants named under Testing.
 - `source_rate_floor_noncve`, left at 0.35 pending a live run.
