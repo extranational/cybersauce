@@ -176,6 +176,19 @@ enrichment:
   enabled: true
   max_stories_per_section: 6      # full story blocks per digest section, by impact
   max_fetches_per_story: 5
+  # Source-rate floors, split by population. A blended rate cannot alarm: the
+  # two differ by more than 2x and CVE volume dominates the mix, which is how
+  # six source-first spec violations shipped under a blended count for a month.
+  # Measured 2026-08-31 over the story ledger, roundup-only stories excluded:
+  # CVE 29.6% (47/159), non-CVE 68.0% (401/590) -- scripts/source_funnel.py.
+  # These sit at roughly half those rates because the summary's population is
+  # not the ledger's: it measures the clusters one run enriched, while the
+  # ledger counts every story ever recorded. No per-run split exists in the 576
+  # runs of history, so the true enriched rates cannot be recovered
+  # retroactively. They start as collapse detectors, not targets, and get
+  # ratcheted up once live runs report the real split.
+  source_rate_floor_cve: 0.15
+  source_rate_floor_noncve: 0.35
   max_source_age_days: 14   # drop a chosen Source/Coverage URL whose page is
                             # older than this many days vs the cluster's newest
                             # feed date. Catches a month-old canonical page that

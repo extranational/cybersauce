@@ -601,6 +601,7 @@ def _run_locked(
             1 for e in enrichments.values() if e.original_source_url),
         "stories_without_source": sum(
             1 for e in enrichments.values() if not e.original_source_url),
+        **_source_rate_summary(block_candidates, enrichments, config),
         "source_backfills": len(backfills),
         "fetch_failures": dict(telemetry.fetch_failures),
         "screen_drops": record_enrichment_drops(conn, telemetry),
@@ -610,6 +611,54 @@ def _run_locked(
         summary["mdx_error"] = mdx_error
     store.record_run(conn, "report", summary)
     return EXIT_MDX if mdx_error else EXIT_OK
+
+
+def _source_rate_summary(clusters: list, enrichments: dict, config) -> dict:
+    """With/without-source counts split by CVE vs non-CVE, plus rates, floors,
+    and a breach flag.
+
+    The blended `stories_with_source` counted 415 with / 317 without across 576
+    runs while the two populations underneath it differed by more than 2x, and
+    CVE volume dominates the mix. An average of those cannot move far enough to
+    alarm, which is how six source-first spec violations shipped unnoticed for a
+    month. Splitting is what makes an expected value attachable at all.
+
+    `clusters` is `block_candidates`, the list enrichment ran over, so the CVE
+    roundup's mid-tier clusters are absent by construction -- no filtering
+    needed here, unlike the historical ledger (scripts/source_funnel.py).
+
+    Pure arithmetic over data already in memory: this cannot raise and cannot
+    change what publishes.
+    """
+    buckets = {"cve": [0, 0], "noncve": [0, 0]}   # [with, without]
+    for cluster in clusters:
+        enrichment = enrichments.get(cluster.label)
+        if enrichment is None:
+            continue
+        bucket = buckets["cve" if cluster.cve_ids else "noncve"]
+        bucket[0 if enrichment.original_source_url else 1] += 1
+
+    def rate(pair: list[int]) -> float | None:
+        """None for an empty bucket: a rate that does not exist is not a miss."""
+        total = pair[0] + pair[1]
+        return pair[0] / total if total else None
+
+    cve_rate, noncve_rate = rate(buckets["cve"]), rate(buckets["noncve"])
+    floor_cve = config.enrichment.source_rate_floor_cve
+    floor_noncve = config.enrichment.source_rate_floor_noncve
+    return {
+        "stories_with_source_cve": buckets["cve"][0],
+        "stories_without_source_cve": buckets["cve"][1],
+        "stories_with_source_noncve": buckets["noncve"][0],
+        "stories_without_source_noncve": buckets["noncve"][1],
+        "cve_source_rate": cve_rate,
+        "noncve_source_rate": noncve_rate,
+        "source_rate_floor_cve": floor_cve,
+        "source_rate_floor_noncve": floor_noncve,
+        "source_floor_breach": ((cve_rate is not None and cve_rate < floor_cve)
+                                or (noncve_rate is not None
+                                    and noncve_rate < floor_noncve)),
+    }
 
 
 # One retry: a malformed frontmatter (dropped delimiter, invalid YAML) is

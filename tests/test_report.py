@@ -1241,3 +1241,78 @@ def test_build_cve_stage_floor_disabled_publishes_all(conn, monkeypatch):
     assert stage.floor_verdict.publish_keys == ["k1"]
     assert stage.floor_verdict.hold_keys == []
     assert "CVE-2026-1111" in stage.roundup
+
+
+def _split_env(monkeypatch, conn, sourced: set[str]):
+    """Two clusters, one carrying CVE ids; `sourced` names those given a source."""
+    def fake_enrich_clusters(clusters, cfg, published=None, telemetry=None):
+        return {c.label: enrich_mod.Enrichment(
+            headline="h", tldr="t", bullets=[],
+            best_coverage_url="https://outlet.test/a",
+            original_source_url=("https://vendor.test/adv"
+                                 if c.label in sourced else None))
+            for c in clusters}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k1 = _add_vetted(conn, 1, "Patched CVE under attack", "https://x.test/1")
+    k2 = _add_vetted(conn, 2, "Ransomware crew leaks logs", "https://x.test/2")
+    _stub_triage(monkeypatch, {
+        k1: TriageResult(impact=9, cluster="cve-story", kind="exploit-activity",
+                         cve_ids=["CVE-2026-1"]),
+        k2: TriageResult(impact=9, cluster="plain-story", kind="breach")})
+
+
+def test_run_summary_splits_source_coverage_by_cve(pipeline_env, monkeypatch):
+    """The blended count averages two populations that differ by more than 2x
+    and is dominated by CVE volume, so it cannot move enough to alarm."""
+    conn, config, posted = pipeline_env
+    _split_env(monkeypatch, conn, sourced={"plain-story"})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["stories_with_source_cve"] == 0
+    assert summary["stories_without_source_cve"] == 1
+    assert summary["stories_with_source_noncve"] == 1
+    assert summary["stories_without_source_noncve"] == 0
+    # the blended fields keep their meaning: 576 runs of history stay comparable
+    assert summary["stories_with_source"] == 1
+    assert summary["stories_without_source"] == 1
+
+
+def test_run_summary_flags_a_source_rate_below_its_floor(pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _split_env(monkeypatch, conn, sourced=set())
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["cve_source_rate"] == 0.0
+    assert summary["noncve_source_rate"] == 0.0
+    assert summary["source_floor_breach"] is True
+
+
+def test_run_summary_clears_the_breach_flag_when_both_rates_hold(
+        pipeline_env, monkeypatch):
+    conn, config, posted = pipeline_env
+    _split_env(monkeypatch, conn, sourced={"cve-story", "plain-story"})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["cve_source_rate"] == 1.0
+    assert summary["source_floor_breach"] is False
+
+
+def test_run_summary_empty_bucket_is_not_a_breach(pipeline_env, monkeypatch):
+    """A run with no CVE stories has no CVE rate to fall short of."""
+    conn, config, posted = pipeline_env
+
+    def fake_enrich_clusters(clusters, cfg, published=None, telemetry=None):
+        return {c.label: enrich_mod.Enrichment(
+            headline="h", tldr="t", bullets=[],
+            best_coverage_url="https://outlet.test/a",
+            original_source_url="https://vendor.test/adv") for c in clusters}
+
+    monkeypatch.setattr(enrich_mod, "enrich_clusters", fake_enrich_clusters)
+    k = _add_vetted(conn, 1, "Ransomware crew leaks logs", "https://x.test/2")
+    _stub_triage(monkeypatch, {
+        k: TriageResult(impact=9, cluster="plain-story", kind="breach")})
+    assert report.run([], config, conn) == 0
+    summary = store.latest_run(conn, "report")
+    assert summary["cve_source_rate"] is None
+    assert summary["source_floor_breach"] is False
