@@ -21,10 +21,14 @@ splits:
 
 | bucket | with source | without | rate |
 |---|---|---|---|
-| CVE | 79 | 808 | 8.9% |
-| non-CVE | 409 | 219 | 65.1% |
+| CVE | 47 | 112 | 29.6% |
+| non-CVE | 401 | 189 | 68.0% |
 
-The two populations differ by 7x, and CVE volume dominates the mix. The blended
+(Roundup-only stories excluded — see "Excluding roundup stories" below. Before
+that filter the CVE bucket reads 79/808 = 8.9%, understated because most of it
+never reaches enrichment at all.)
+
+The two populations differ by more than 2x, and CVE volume dominates the mix. The blended
 figure is a weighted average that cannot move far enough to alarm even when one
 population collapses. Splitting by this axis is not a refinement; without it any
 expected value repeats the original mistake at higher resolution.
@@ -57,10 +61,37 @@ belongs to other sessions:
   2026-08-03 spec measured, over the same input class, with today's code. That
   the two disagree is itself the finding, and is already logged as drift in
   `tests/test_spec_invariants.py::test_inv_feed_raw_html_is_mined_for_attributed_sources`.
-- **The CVE bucket is inflated.** `record_published` records roundup clusters
-  alongside enriched stories, so the CVE bucket contains stories that never
-  reach enrichment and therefore could never carry a source. 8.9% is a floor on
-  the true enriched-CVE rate, not an estimate of it.
+- **This funnel counts stored items, not published stories.** The two halves of
+  the report answer different questions and their denominators do not meet.
+
+## Excluding roundup stories
+
+`record_published` records the CVE roundup's mid-tier clusters alongside
+enriched ones, so the raw CVE bucket is mostly stories that never reached
+enrichment and could not have carried a source under any behaviour. Left in,
+they drag the CVE rate to 8.9% and make it a measure of roundup volume rather
+than of sourcing.
+
+The script excludes them using a marker that never references source presence:
+**a story whose `headline` exactly equals a stored `items.title` was not
+enriched.** `cluster_headline` prefers `enrichment.headline` and falls back to
+the row title only when no enrichment exists (`stories.py:302`), so a title
+headline means no enrichment ran.
+
+The marker is not circular — it is computed entirely from headline provenance —
+and an independent marker corroborates it exactly. `record_sightings` fires
+only for an enriched cluster (`stories.py:363`), and across all 887 CVE
+stories the two agree with no exceptions: every one of the 65 carrying
+`discovery_sightings` has a non-title headline, and none of the 728 with a
+title headline carries any.
+
+Excluding on this marker moves the CVE rate from 8.9% to **29.6%** (47 of 159).
+It is a proxy, so the script reports the raw and filtered rates side by side
+and never silently substitutes one for the other.
+
+Note the filter is only needed for the historical ledger. The run summary
+(layer 3) computes its split from `block_candidates`, which is `renderable` and
+therefore roundup-free by construction.
 
 ## Non-goals
 
@@ -79,7 +110,8 @@ through a `mode=ro` URI as `scripts/extract_replay_sample.py` does. Reports:
 
 - the funnel table above, stage by stage with kill rates
 - the published with/without split by CVE vs non-CVE, from
-  `stories JOIN story_links`, with the roundup caveat stated inline
+  `stories JOIN story_links`, reported both raw and with roundup-only stories
+  excluded
 - the run-summary aggregate across `runs`, and where the three disagree
 
 It calls the real `enrich._text_and_links` and `sourcing.source_candidates`.
@@ -135,12 +167,12 @@ Floors live in `config.yaml` under `enrichment`, precedent
 `triage.noise_warn_rate`:
 
 ```yaml
-source_rate_floor_cve: 0.03
-source_rate_floor_noncve: 0.45
+source_rate_floor_cve: 0.15
+source_rate_floor_noncve: 0.35
 ```
 
-These are deliberately set below the ledger's 8.9% / 65.1% rather than at them,
-because the summary's population is not the ledger's. The summary measures the
+These sit at roughly half the ledger's filtered 29.6% / 68.0% rather than at
+them, because the summary's population is still not the ledger's. The summary measures the
 clusters enrichment actually ran over in one run; the ledger measures every
 recorded story ever, roundup entries included. No per-run split exists in the
 576 runs of history, so the true enriched rates cannot be recovered
@@ -160,6 +192,9 @@ data already in memory: it cannot raise, and it cannot alter what publishes.
 - Every stage count is monotonically non-increasing down the funnel.
 - Summary emits all bucket fields, and the CVE/non-CVE counts sum to the
   existing blended counts.
+- The roundup marker classifies a title-headline story as unenriched and an
+  enriched-headline story as enriched, and the filtered CVE rate exceeds the
+  raw one on a corpus containing both.
 - `source_floor_breach` is true when a rate is under its floor, false when
   above, and false when the bucket is empty.
 - Legacy `stories_with_source` / `stories_without_source` keep their meaning.
