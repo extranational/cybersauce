@@ -356,6 +356,13 @@ class Enrichment:
     best_coverage_url: str | None
     original_source_url: str | None
     sightings: list[Sighting] = field(default_factory=list)
+    # The page whose citation produced original_source_url, when one did.
+    # None for a source the model picked out of the candidate pool, which on
+    # the 2026-08-31 corpus is most of them (only 22% of published sources
+    # ever passed through the citation channel). Provenance ranks and never
+    # vetoes, so this records evidence rather than gating publication.
+    # render._best_row is its consumer.
+    source_attributed_by: str | None = None
 
 
 def _candidate_urls(cluster: Cluster, results: list[websearch.SearchResult]) -> list[str]:
@@ -741,6 +748,12 @@ def _build_enrichment(
     # only when the field is unambiguous -- see _deterministic_source.
     if original is None:
         original = _deterministic_source(material.attributions, coverage)
+    # Look up the citing page BEFORE rewrite_url renames the URL out from
+    # under the lookup (arxiv /abs/ -> /html/ is exactly that rename).
+    attributed_by = next(
+        (c.origin for c in material.attributions
+         if c.url == original and c.origin), None) if original else None
+
     page_links = [l for _, text in material.pages for l in extract_urls(text)]
     if original:
         original = sourcing.rewrite_url(original, page_links)
@@ -756,6 +769,8 @@ def _build_enrichment(
     coverage = _gate_recency(
         coverage, material.page_dates, client, config, reference, max_age,
         telemetry)
+    if original is None:
+        attributed_by = None  # the gate dropped the source; its provenance goes too
 
     # Both pools are already paywall-filtered; recording them is free —
     # discovery pays for no extra network calls.
@@ -770,6 +785,7 @@ def _build_enrichment(
         best_coverage_url=coverage,
         original_source_url=original,
         sightings=sightings,
+        source_attributed_by=attributed_by,
     )
 
 

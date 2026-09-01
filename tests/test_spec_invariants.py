@@ -379,3 +379,30 @@ def test_inv_feed_mining_decides_only_where_the_fetched_read_found_nothing(
     cluster = _cluster(raw_html=CLAROTY)
     result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
     assert result.original_source_url == "https://claroty.test/team82.pdf"
+
+
+def test_inv_source_attributed_by_records_the_citing_page(tmp_path, monkeypatch):
+    """[SP P3] The published enrichment records which page cited the source."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    client = _pages({"corp.test": CLAROTY})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    result = enrich.enrich_cluster(_cluster(), _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://claroty.test/team82.pdf"
+    assert result.source_attributed_by == "https://corp.test/story"
+
+
+def test_inv_provenance_ranks_but_never_vetoes(tmp_path, monkeypatch):
+    """[SP] The 2026-08-31 decision: 'Source:' means the primary document this
+    story is about, not the document the coverage cites. A model pick the
+    coverage does not cite still publishes, with no attributing page recorded.
+    This is the assertion that REPLACES the retired invariant."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    cluster = _cluster(summary="advisory at https://vendor.test/advisory")
+    client = _pages({"corp.test": "<p>coverage body, cites nobody</p>"})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: _llm(
+        best_coverage_url="https://corp.test/story",
+        original_source_url="https://vendor.test/advisory"))
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.original_source_url == "https://vendor.test/advisory"
+    assert result.source_attributed_by is None

@@ -339,3 +339,49 @@ def test_story_block_renders_version_range_as_words():
     assert "Affects marimo before 0.23.15." in block
     assert "Update to through 0.23.16" in block or "through 0.23.16" in block
     assert "&lt;" not in block
+
+
+def test_best_row_prefers_the_row_whose_article_yielded_the_source():
+    """[SP P4, SF "Intra-run best-of"] 'Prefer the row whose article yielded an
+    attributed source, tie-break by earliest.'"""
+    rows = [
+        {"key": "a", "title": "first", "link": "https://a.test/1", "summary": "",
+         "raw_html": "", "source": "A"},
+        {"key": "b", "title": "second", "link": "https://b.test/2", "summary": "",
+         "raw_html": "", "source": "B"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    e = Enrichment(headline="h", tldr="t", bullets=[], best_coverage_url=None,
+                   original_source_url="https://vendor.test/adv",
+                   source_attributed_by="https://b.test/2")
+    assert render._best_row(cluster, e)["key"] == "b"
+
+
+def test_best_row_ignores_an_attribution_no_row_carries():
+    """A source attributed by a search result, not by any of our rows: fall
+    through to the ordinary rule rather than returning nothing."""
+    rows = [
+        {"key": "a", "title": "first", "link": "https://a.test/1", "summary": "",
+         "raw_html": "", "source": "A"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a"], rows=rows)
+    e = Enrichment(headline="h", tldr="t", bullets=[], best_coverage_url=None,
+                   original_source_url="https://vendor.test/adv",
+                   source_attributed_by="https://elsewhere.test/x")
+    assert render._best_row(cluster, e)["key"] == "a"
+
+
+def test_best_row_without_enrichment_is_unchanged():
+    """one_liner has no enrichment in hand; the default must keep today's rule."""
+    rows = [
+        {"key": "a", "title": "no link", "link": "", "summary": "", "raw_html": "",
+         "source": "Aggregator"},
+        {"key": "b", "title": "has link", "link": "https://outlet.test/story",
+         "summary": "", "raw_html": "", "source": "Outlet"},
+    ]
+    cluster = Cluster(label="s", impact=9, kind="breach", cve_ids=[],
+                      keys=["a", "b"], rows=rows)
+    assert render._best_row(cluster)["key"] == "b"
+    assert render._best_row(cluster, None)["key"] == "b"

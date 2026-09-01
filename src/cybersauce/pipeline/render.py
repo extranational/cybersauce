@@ -134,9 +134,29 @@ def _host(url: str) -> str:
     return urlparse(url).netloc.removeprefix("www.")
 
 
-def _best_row(cluster: Cluster):
-    """Rows arrive earliest-first. Prefer one that actually carries a link —
-    a linkless row yields a story block with nothing to click."""
+def _best_row(cluster: Cluster, enrichment: Enrichment | None = None):
+    """Rows arrive earliest-first, so a stable scan gives the spec's
+    "tie-break by earliest" for free — never sort.
+
+    SF "Intra-run best-of": "Prefer the row whose article yielded an attributed
+    source, tie-break by earliest." That rule was unimplementable while the
+    signature was _best_row(cluster): nothing in the arguments knew which
+    article yielded the source, because enrichment pooled its candidates across
+    every page it read and kept no origin. Enrichment.source_attributed_by is
+    that missing fact, and it is None whenever the source came from the
+    candidate pool rather than a citation — which is the common case, so this
+    degrades to the ordinary rule rather than replacing it.
+
+    The enrichment=None default is what one_liner passes; it has no enrichment
+    in hand, and the default preserves the pre-existing rule exactly.
+    """
+    attributed = enrichment.source_attributed_by if enrichment else None
+    if attributed:
+        for row in cluster.rows:
+            if row["link"] == attributed:
+                return row
+    # Prefer a row that actually carries a link — a linkless row yields a
+    # story block with nothing to click.
     for row in cluster.rows:
         if row["link"]:
             return row
@@ -167,7 +187,7 @@ def via_line(cluster: Cluster) -> str:
 
 
 def story_block(cluster: Cluster, enrichment: Enrichment | None) -> str:
-    row = _best_row(cluster)
+    row = _best_row(cluster, enrichment)
     if enrichment is not None:
         headline = enrichment.headline
         body = [enrichment.tldr, *(f"• {b}" for b in enrichment.bullets)]
