@@ -149,6 +149,20 @@ def _best_row(cluster: Cluster, enrichment: Enrichment | None = None):
 
     The enrichment=None default is what one_liner passes; it has no enrichment
     in hand, and the default preserves the pre-existing rule exactly.
+
+    The comparison is raw string equality, which works because
+    enrich._candidate_urls puts row["link"] into the fetch queue verbatim, so
+    a candidate's origin is byte-identical to the row link it came from. That
+    coupling is load-bearing: a trailing-slash variant anywhere in that path
+    costs a match and degrades this to the ordinary rule — a quiet loss of
+    preference, never a wrong row.
+
+    One narrow interaction to know about: when the recency gate drops a stale
+    coverage but the source survives, source_attributed_by can point at the
+    dropped page, and story_block's coverage FALLBACK (which was never gated)
+    will then land on it. The hole predates this rule; what changed is that
+    the fallback now correlates with the dropped page rather than hitting it
+    by chance. Gating the fallback is its own fix.
     """
     attributed = enrichment.source_attributed_by if enrichment else None
     if attributed:

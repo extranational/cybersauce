@@ -226,8 +226,16 @@ _ARXIV_ABS_RE = re.compile(r"^https?://(?:www\.)?arxiv\.org/abs/(?P<id>\d{4}\.\d
 # llm-agent-context-exfiltration published arxiv.org/html/2608.27800v1 as
 # Coverage and doi.org/10.48550/arxiv.2608.27800 as Source -- one paper, two
 # registrable domains, so same_site() had nothing to compare.
-_ARXIV_PATH_RE = re.compile(r"^/(?:abs|html|pdf)/(\d{4}\.\d{4,5})")
-_ARXIV_DOI_RE = re.compile(r"^/10\.48550/arxiv\.(\d{4}\.\d{4,5})", re.IGNORECASE)
+# Both arms are anchored at BOTH ends of the id. Without a right boundary a
+# 6-digit id -- arXiv's stated expansion -- would prefix-match a 5-digit one
+# and collapse two distinct papers, which here means rejecting a legitimate
+# source as its own coverage. registrable() lowercases the host but not the
+# path, so the path arm needs IGNORECASE as much as the DOI arm does.
+_ARXIV_TAIL = r"(?:v\d+)?(?:\.pdf)?(?:$|[/?#])"
+_ARXIV_PATH_RE = re.compile(
+    rf"^/(?:abs|html|pdf)/(\d{{4}}\.\d{{4,5}}){_ARXIV_TAIL}", re.IGNORECASE)
+_ARXIV_DOI_RE = re.compile(
+    rf"^/10\.48550/arxiv\.(\d{{4}}\.\d{{4,5}}){_ARXIV_TAIL}", re.IGNORECASE)
 
 
 def document_id(url: str) -> str:
@@ -310,6 +318,13 @@ class SourceCandidate:
     # and, until now, kept no record of which page produced which candidate.
     # Defaults empty so a hand-built candidate is simply unattributed.
     origin: str = ""
+    # WHICH READ of `origin` produced this: "page" for a live fetch, "feed"
+    # for the row's stored raw_html. One article read twice yields candidates
+    # sharing an origin but differing here, and the two are not competing
+    # citations -- see enrich._deterministic_source. Set by the caller that
+    # knows the channel (enrich._feed_attributions); sourcing itself only ever
+    # parses markup and cannot tell where the bytes came from.
+    channel: str = "page"
 
 
 def _page_organizations(sentences: tuple[str, ...]) -> list[str]:

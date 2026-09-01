@@ -1051,17 +1051,21 @@ def _feed_cluster(link="https://corp.test/story", raw_html=CLAROTY_FEED):
 
 
 def test_fetched_page_candidates_outrank_feed_mined_ones(tmp_path, monkeypatch):
-    """C3's ordering decision: mining is strictly additive, so a feed candidate
-    decides only when fetching produced none.
+    """C3's decision: a feed candidate decides only where fetching produced
+    none.
 
     Position in `attributions` used to be the whole mechanism, because
     _build_enrichment took the first domain_match. Since R6 was scoped by
-    provenance (2026-08-31) it is a per-ORIGIN rule instead: this row's article
-    and this row's raw_html are one article read twice and carry the same
-    origin, so _gather_material drops the feed candidate where the live read of
-    that same article already yielded one. Ordering alone would now leave two
-    same-origin candidates standing and R6 would refuse to choose between
-    them."""
+    provenance (2026-08-31) the rule lives in _deterministic_source's count
+    instead: this row's article and this row's raw_html are one article read
+    twice and carry the same `origin`, so the feed read is superseded by the
+    live one when both yielded a citation. Ordering alone would now leave two
+    same-origin candidates standing and R6 would refuse to choose between them.
+
+    "Additive" still holds where it was always meant to: the superseded
+    candidate keeps its place in the prompt, the pool and the sightings, and is
+    dropped only from the deterministic COUNT --
+    test_inv_a_superseded_feed_candidate_still_reaches_the_model pins that."""
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
     fetched_html = ("<p>According to Microsoft's report "
                     "<a href='https://microsoft.test/msrc'>the advisory</a>, "

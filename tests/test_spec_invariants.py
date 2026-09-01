@@ -416,3 +416,50 @@ def test_inv_sf_r6_tier2_ambiguity_yields_no_deterministic_pick():
     # ... and exactly one of them, from the same non-coverage page, is taken.
     assert enrich._deterministic_source(
         pair[:1], "https://corp.test/story") == "https://claroty.test/a.pdf"
+
+
+def test_inv_a_superseded_feed_candidate_still_reaches_the_model(tmp_path, monkeypatch):
+    """The live read supersedes the RSS excerpt for the DETERMINISTIC COUNT
+    only. The feed candidate must still reach the prompt, the candidate pool
+    and discovery sightings -- narrowing those was never what R6 asked for, and
+    the pool delta is real: BeautifulSoup unescapes &amp; in query strings
+    where extract_urls' regex does not, so this URL is otherwise unreachable."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    live = ("<p>According to Microsoft's report "
+            "<a href='https://microsoft.test/msrc'>the advisory</a>, "
+            "the bug is exploited.</p>")
+    feed = ("<p>According to Claroty's report "
+            "<a href='https://claroty.test/rep?a=1&amp;b=2'>on data centers</a>, "
+            "exposure is widespread.</p>")
+    captured = {}
+    monkeypatch.setattr(enrich, "synthesize", lambda prompt, *a, **k: (
+        captured.update(prompt=str(prompt)),
+        _llm(best_coverage_url="https://corp.test/story"))[1])
+    result = enrich.enrich_cluster(_cluster(raw_html=feed),
+                                   _enrich_config(tmp_path), _pages({"corp.test": live}))
+    # The live read wins the deterministic pick -- C3's rule, per origin.
+    assert result.original_source_url == "https://microsoft.test/msrc"
+    # ...but the superseded candidate is still offered to the model.
+    assert "https://claroty.test/rep?a=1&b=2" in captured["prompt"]
+    assert "cited by: https://corp.test/story" in captured["prompt"]
+    assert "https://claroty.test/rep?a=1&b=2" in {s.url for s in result.sightings}
+
+
+def test_inv_a_gate_dropped_source_takes_its_provenance_with_it(tmp_path, monkeypatch):
+    """[SP P3] source_attributed_by must never outlive the source it describes.
+    It is the one field on this branch that can leave a false record: a page
+    recorded as having cited a URL we did not publish."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    # The cited page is a year older than the cluster reference: the recency
+    # gate drops the source after attributed_by has already been captured.
+    stale = ("<meta property='article:published_time' content='2020-01-01T00:00:00Z'>"
+             "<p>stale advisory</p>")
+    client = _pages({"corp.test": CLAROTY, "claroty.test": stale})
+    monkeypatch.setattr(enrich, "synthesize",
+                        lambda *a, **k: _llm(best_coverage_url="https://corp.test/story"))
+    rows = [{"key": "k1", "title": "Story", "link": "https://corp.test/story",
+             "summary": "", "raw_html": "", "source": "Outlet",
+             "published": "2026-08-30T00:00:00Z"}]
+    result = enrich.enrich_cluster(_cluster(rows=rows), _enrich_config(tmp_path), client)
+    assert result.original_source_url is None
+    assert result.source_attributed_by is None

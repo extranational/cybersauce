@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
@@ -518,7 +518,9 @@ def _feed_attributions(cluster: Cluster) -> list[sourcing.SourceCandidate]:
         for candidate in found:
             if candidate.url not in seen:
                 seen.add(candidate.url)
-                out.append(candidate)
+                # sourcing parses markup and cannot know where the bytes came
+                # from; this is the only place that does.
+                out.append(replace(candidate, channel="feed"))
     return out
 
 
@@ -549,10 +551,6 @@ def _gather_material(
     pages: list[tuple[str, str]] = []
     page_dates: dict[str, datetime] = {}
     attributions: list[sourcing.SourceCandidate] = []
-    # Origins whose LIVE read yielded a citation. A row's article and that
-    # row's stored raw_html are the same article read twice, so both channels
-    # produce candidates carrying the same origin -- see the feed loop below.
-    mined_by_fetch: set[str] = set()
     result_urls = {r.url for r in results}
     # Snapshot the fetch order up front: pages can reveal further citation
     # links (e.g. vendor advisories) that become *choosable* mid-loop, but
@@ -597,32 +595,25 @@ def _gather_material(
                 a.url for a in attributions
             }:
                 attributions.append(candidate)
-                mined_by_fetch.add(_normalize(url))
         for found in extract_urls(page.text) + [l.url for l in page.links]:
             pool.add(found)
 
-    # Feed raw_html last, so the DETERMINISTIC path is additive: _build_
-    # enrichment takes the first domain_match, and appending means a feed
-    # candidate decides only when fetching yielded none -- the SF R8 case this
-    # channel exists for.
+    # Feed raw_html last, so the DETERMINISTIC path stays additive: a feed
+    # candidate decides only where the live read of that same article yielded
+    # none -- the SF R8 case this channel exists for. That rule used to ride on
+    # position in this list, because _build_enrichment took the first
+    # domain_match; since R6 was scoped by provenance it is enforced by
+    # `channel` in _deterministic_source instead, which is where the count
+    # lives. Appending here now only preserves reading order.
     #
-    # The model path is not additive and the claim must not be stretched to
+    # The model path is NOT additive and the claim must not be stretched to
     # cover it. These candidates render into the prompt's attribution block and
     # their URLs enter the pool, so a story that gets source X today can get Y.
     # The delta is small (extract_urls already catches most hrefs) but real:
     # BeautifulSoup unescapes &amp; in query strings where the regex does not.
-    # "Additive" is a per-ORIGIN rule, not a position in this list. A feed
-    # candidate and a fetched candidate for the same row describe one article
-    # read through two channels -- the live page and the RSS excerpt -- so
-    # admitting both would hand _deterministic_source two candidates with the
-    # same origin and manufacture ambiguity out of a single article, which R6
-    # then refuses to resolve. Where the live read of that article already
-    # yielded a citation it wins outright; where it yielded none (a truncated
-    # page, or SF R8's 403) the feed still decides, which is the case this
-    # channel exists for.
+    # That is exactly why superseding happens at the count and not here: a
+    # candidate the live read outranks must still reach the model.
     for candidate in _feed_attributions(cluster):
-        if _normalize(candidate.origin) in mined_by_fetch:
-            continue
         if pool.admissible(candidate.url) and candidate.url not in {
             a.url for a in attributions
         }:
@@ -715,9 +706,26 @@ def _deterministic_source(
     narrowed the trusted set to domain matches, so a path-only candidate --
     a class with a measured false-positive rate (TanStack matching a rival's
     URL slug) -- neither wins the pick nor suppresses a genuine one.
+
+    One article read twice does not count twice. A row's live page and that
+    row's stored raw_html carry the SAME origin, so without `channel` two
+    reads of one article would look like two competing citations and R6 would
+    refuse a pick that is not actually ambiguous. Where both reads produced a
+    citation for an origin, C3 settles which wins: the live read, whose
+    boilerplate stripping makes its citation set the cleaner of the two. This
+    is a judgment about read quality, not a measured result -- the RSS excerpt
+    is simply a worse view of the same article. Superseding happens HERE, at
+    the count, and never at admission: a candidate the live read outranks
+    still reaches the model, the pool and discovery sightings.
     """
+    # Normalized on both sides, like the coverage comparison below: a fetch URL
+    # and the row link it came from can differ by a trailing slash, and a miss
+    # here would silently restore the false ambiguity this rule exists to stop.
+    superseded = {_normalize(c.origin) for c in attributions
+                  if c.channel == "page" and c.origin}
     usable = [c for c in attributions
-              if c.domain_match and not _duplicates_coverage(c.url, coverage)]
+              if c.domain_match and not _duplicates_coverage(c.url, coverage)
+              and not (c.channel == "feed" and _normalize(c.origin) in superseded)]
     key = _normalize(coverage) if coverage else ""
     own = [c for c in usable if key and c.origin and _normalize(c.origin) == key]
     if own:

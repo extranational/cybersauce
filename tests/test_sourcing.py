@@ -379,3 +379,24 @@ def test_same_document_never_matches_two_unknown_urls():
     assert sourcing.same_document("https://a.test/x", "https://b.test/y") is False
     assert sourcing.same_document("https://arxiv.org/abs/2608.27800",
                                   "https://doi.org/10.48550/arXiv.2608.27800") is True
+
+
+def test_document_id_is_case_insensitive_in_the_path():
+    """registrable() lowercases the host but not the path, so a capitalized
+    /Abs/ would otherwise slip the duplicate guard. The DOI arm already
+    tolerates case; the path arm must match it."""
+    assert sourcing.document_id(
+        "https://ARXIV.org/AbS/2608.27800") == "arxiv:2608.27800"
+
+
+def test_document_id_does_not_collapse_distinct_neighbouring_ids():
+    """No right boundary on the capture would make a 6-digit id (arXiv's
+    stated expansion) a prefix match of a 5-digit one, silently rejecting a
+    legitimate source as its own coverage."""
+    assert sourcing.document_id(
+        "https://arxiv.org/abs/2608.278001") != "arxiv:2608.27800"
+    assert sourcing.document_id(
+        "https://arxiv.org/abs/2608.27800-supplement") != "arxiv:2608.27800"
+    # The forms that ARE the same paper still collapse.
+    assert sourcing.document_id("https://arxiv.org/abs/2608.27800v2") == "arxiv:2608.27800"
+    assert sourcing.document_id("https://arxiv.org/pdf/2608.27800.pdf") == "arxiv:2608.27800"

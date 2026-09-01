@@ -232,8 +232,38 @@ for the first time the edge is visible to it.
   stories keep publishing with whatever the feed channel yields.
 - Changing the `story_links` role vocabulary. `Source:` keeps one meaning; no
   third "unconfirmed" link state is introduced.
-- Re-tuning `source_rate_floor_noncve` (0.35). Nothing here vetoes, so the
-  rates should be flat or slightly up; the floors are re-measured, not moved.
+- Re-tuning `source_rate_floor_noncve` (0.35) or `source_rate_floor_cve`
+  (0.15). The floors are re-measured, not moved. See the recall note below for
+  what to watch on the first live run.
+
+## Recall: the deterministic channel loses, and the offset is unmeasurable offline
+
+"Nothing here vetoes" is true and does not mean the rates hold. "Exactly one"
+is strictly more restrictive than "the first `domain_match` in sort order", so
+the deterministic channel's yield can only fall. Tier 2 recovers the pooled
+*reachability* the retired invariant would have destroyed; it does not recover
+picks the old rule made from an ambiguous field.
+
+Measured 2026-08-31 over stored feed `raw_html` — the one citation channel an
+offline corpus can replay — for the 48 clusters yielding at least one
+domain-matched candidate:
+
+```
+  a single article cites 2+ domain-matched candidates   11   22.9%   (now declined)
+  exactly one candidate overall, old and new agree      37   77.1%
+```
+
+So roughly **a fifth of deterministic picks are given up**, in exchange for not
+resolving an ambiguous field by sort order. Two things push the other way and
+neither can be priced offline: tier 1 fires where the pooled field is ambiguous
+but the coverage's own citations are not, and P6 puts the citation edge in
+front of the model for the first time. The net is unknown.
+
+Watch the filtered non-CVE rate (68.0% at merge, floor 0.35) and filtered CVE
+rate (29.6%, floor 0.15) on the first live runs. Both carry roughly 2x
+headroom, so a 23% loss on one channel does not threaten either floor on its
+own — but the prediction here is a direction, not a number, and it should be
+checked rather than assumed.
 
 ## Testing
 
