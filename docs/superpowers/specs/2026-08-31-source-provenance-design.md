@@ -228,16 +228,8 @@ for the first time the edge is visible to it.
 ## Out of scope
 
 - **The staged redesign.** See above; not required by this design.
-- **Headless-browser fetching of outlets that refuse automated requests.**
-  Raised 2026-08-31. Where the block is deliberate, driving a browser past it
-  is the same act as the User-Agent spoofing the 2026-08-03 spec already
-  rejected as circumventing an access control. Not every 403 is a deliberate
-  block, and a legitimate version may be worth its own spec, but it is a new
-  subsystem — a browser dependency, seconds per page against a budget tuned in
-  milliseconds — and it is not folded into this branch. Measured scale: 412
-  failed fetches across the whole corpus (151 runs recorded any), led by
-  securityboulevard.com 38 and darkreading.com 31, mixing 403s with timeouts,
-  DNS failures and 404s.
+- Any change to how pages are fetched. SF R8 outlets stay unread and their
+  stories keep publishing with whatever the feed channel yields.
 - Changing the `story_links` role vocabulary. `Source:` keeps one meaning; no
   third "unconfirmed" link state is introduced.
 - Re-tuning `source_rate_floor_noncve` (0.35). Nothing here vetoes, so the
