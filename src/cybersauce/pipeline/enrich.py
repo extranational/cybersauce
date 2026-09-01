@@ -542,6 +542,10 @@ def _gather_material(
     pages: list[tuple[str, str]] = []
     page_dates: dict[str, datetime] = {}
     attributions: list[sourcing.SourceCandidate] = []
+    # Origins whose LIVE read yielded a citation. A row's article and that
+    # row's stored raw_html are the same article read twice, so both channels
+    # produce candidates carrying the same origin -- see the feed loop below.
+    mined_by_fetch: set[str] = set()
     result_urls = {r.url for r in results}
     # Snapshot the fetch order up front: pages can reveal further citation
     # links (e.g. vendor advisories) that become *choosable* mid-loop, but
@@ -586,6 +590,7 @@ def _gather_material(
                 a.url for a in attributions
             }:
                 attributions.append(candidate)
+                mined_by_fetch.add(_normalize(url))
         for found in extract_urls(page.text) + [l.url for l in page.links]:
             pool.add(found)
 
@@ -599,7 +604,18 @@ def _gather_material(
     # their URLs enter the pool, so a story that gets source X today can get Y.
     # The delta is small (extract_urls already catches most hrefs) but real:
     # BeautifulSoup unescapes &amp; in query strings where the regex does not.
+    # "Additive" is a per-ORIGIN rule, not a position in this list. A feed
+    # candidate and a fetched candidate for the same row describe one article
+    # read through two channels -- the live page and the RSS excerpt -- so
+    # admitting both would hand _deterministic_source two candidates with the
+    # same origin and manufacture ambiguity out of a single article, which R6
+    # then refuses to resolve. Where the live read of that article already
+    # yielded a citation it wins outright; where it yielded none (a truncated
+    # page, or SF R8's 403) the feed still decides, which is the case this
+    # channel exists for.
     for candidate in _feed_attributions(cluster):
+        if _normalize(candidate.origin) in mined_by_fetch:
+            continue
         if pool.admissible(candidate.url) and candidate.url not in {
             a.url for a in attributions
         }:
@@ -659,6 +675,43 @@ def _duplicates_coverage(url: str | None, coverage: str | None) -> bool:
             or sourcing.same_document(url, coverage))
 
 
+def _deterministic_source(
+    attributions: list[sourcing.SourceCandidate], coverage: str | None
+) -> str | None:
+    """SF R6, scoped by provenance: take a source without the model only when
+    the field is UNAMBIGUOUS -- exactly one domain-matched candidate.
+
+    Tier 1 is the chosen coverage's own citations, which is the frame the
+    2026-08-03 spec was written in and the scope that makes "exactly one"
+    common rather than rare. One article cites zero, one or two off-host
+    attributed documents; the pooled field across every page read for a story
+    is routinely larger, and the 2026-08-31 syndication/R5 and input-coverage
+    work made it larger still. Implementing "exactly one" against the pool
+    would have turned every recall gain into a source-rate loss.
+
+    Tier 2 is the pooled field, reached only when tier 1 is EMPTY, never when
+    it is ambiguous. Two corroborated candidates cited by the coverage itself
+    is exactly the case R6 leaves to the model, and widening the field there
+    could only produce a less grounded pick from a more ambiguous set. Tier 2
+    exists because provenance RANKS and never vetoes: on the 2026-08-31 corpus
+    only 22% of published sources ever passed through the citation channel, so
+    a coverage-only rule would have nulled the other 78% and breached both
+    source-rate floors.
+
+    Counting is over domain_match, not `corroborated`. R4's measurement
+    narrowed the trusted set to domain matches, so a path-only candidate --
+    a class with a measured false-positive rate (TanStack matching a rival's
+    URL slug) -- neither wins the pick nor suppresses a genuine one.
+    """
+    usable = [c for c in attributions
+              if c.domain_match and not _duplicates_coverage(c.url, coverage)]
+    key = _normalize(coverage) if coverage else ""
+    own = [c for c in usable if key and c.origin and _normalize(c.origin) == key]
+    if own:
+        return own[0].url if len(own) == 1 else None
+    return usable[0].url if len(usable) == 1 else None
+
+
 def _build_enrichment(
     parsed: dict, material: Material, cluster: Cluster, config: Config,
     client: httpx.Client, telemetry: EnrichTelemetry,
@@ -684,16 +737,10 @@ def _build_enrichment(
     # or the same document under another domain's URL form.
     if _duplicates_coverage(original, coverage):
         original = None
-    # The model declined but the article named a source outright: take it.
-    # Only a domain match qualifies — a path-only match is too loose to
-    # publish unreviewed (it fires on a vendor's name in a rival's slug).
+    # The model declined but an article named a source outright: take it, and
+    # only when the field is unambiguous -- see _deterministic_source.
     if original is None:
-        for candidate in material.attributions:
-            if candidate.domain_match and not _duplicates_coverage(
-                candidate.url, coverage
-            ):
-                original = candidate.url
-                break
+        original = _deterministic_source(material.attributions, coverage)
     page_links = [l for _, text in material.pages for l in extract_urls(text)]
     if original:
         original = sourcing.rewrite_url(original, page_links)
