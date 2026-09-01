@@ -648,9 +648,15 @@ def _build_prompt(cluster: Cluster, material: Material, config: Config):
     material_parts += [
         f"[fetched page {url}]\n{text}" for url, text in material.pages
     ]
+    # `cited by` is what lets the model act on the citation edge at all: the
+    # block pools candidates from every page read for this story, so without it
+    # the model cannot tell a source the chosen coverage itself cited from one
+    # an unrelated search hit cited. Measured 2026-08-31, that distinction is
+    # real -- 9 of 22 reachable published pairs had no citation relationship.
     attribution_lines = "\n".join(
         f"- {c.url}\n  cited as: \"{c.anchor}\"\n  in: {c.sentence}"
         + (f"\n  names: {c.entity}" if c.corroborated else "")
+        + (f"\n  cited by: {c.origin}" if c.origin else "")
         for c in material.attributions
     ) or "(none)"
     template = (config.root / "prompts" / "enrich.md").read_text(encoding="utf-8")

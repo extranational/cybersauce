@@ -406,3 +406,20 @@ def test_inv_provenance_ranks_but_never_vetoes(tmp_path, monkeypatch):
     result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
     assert result.original_source_url == "https://vendor.test/advisory"
     assert result.source_attributed_by is None
+
+
+def test_inv_the_attribution_block_names_the_page_that_cited_each_link(tmp_path):
+    """[SP P6] prompts/enrich.md told the model the block was 'extracted from
+    the coverage's own citations'. It never was -- it pools every page read for
+    the story. The model can only prefer the coverage's own citations if it can
+    see which page cited what."""
+    material = enrich.Material(
+        pool=enrich.CandidatePool(paywalled_domains=[], published=set()),
+        results=[], pages=[], page_dates={},
+        attributions=[sourcing.SourceCandidate(
+            url="https://claroty.test/team82.pdf", anchor="the full report",
+            sentence="According to Claroty's report exposure is widespread.",
+            entity="Claroty", corroborated=True, domain_match=True,
+            origin="https://corp.test/story")])
+    prompt = enrich._build_prompt(_cluster(), material, _enrich_config(tmp_path))
+    assert "cited by: https://corp.test/story" in str(prompt)
