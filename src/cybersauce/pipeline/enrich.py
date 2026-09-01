@@ -644,6 +644,21 @@ def _build_prompt(cluster: Cluster, material: Material, config: Config):
     )
 
 
+def _duplicates_coverage(url: str | None, coverage: str | None) -> bool:
+    """True when a candidate source is really the coverage again.
+
+    Two ways that happens: the outlet citing itself (same site), and one
+    document reached through two domains' URL forms (an arXiv paper and its
+    10.48550 DOI -- which is how llm-agent-context-exfiltration shipped the
+    same paper as both links). Both hand the reader one page twice under two
+    labels, so both are rejected here rather than in each caller.
+    """
+    if not url or not coverage:
+        return False
+    return (sourcing.same_site(url, coverage)
+            or sourcing.same_document(url, coverage))
+
+
 def _build_enrichment(
     parsed: dict, material: Material, cluster: Cluster, config: Config,
     client: httpx.Client, telemetry: EnrichTelemetry,
@@ -665,17 +680,17 @@ def _build_enrichment(
 
     coverage = valid_url(parsed.get("best_coverage_url"))
     original = valid_url(parsed.get("original_source_url"))
-    # A "source" on the same site as the coverage is the outlet citing
-    # itself, not a primary document.
-    if original and coverage and sourcing.same_site(original, coverage):
+    # A "source" that is really the coverage again -- the outlet citing itself,
+    # or the same document under another domain's URL form.
+    if _duplicates_coverage(original, coverage):
         original = None
     # The model declined but the article named a source outright: take it.
     # Only a domain match qualifies — a path-only match is too loose to
     # publish unreviewed (it fires on a vendor's name in a rival's slug).
     if original is None:
         for candidate in material.attributions:
-            if candidate.domain_match and not (
-                coverage and sourcing.same_site(candidate.url, coverage)
+            if candidate.domain_match and not _duplicates_coverage(
+                candidate.url, coverage
             ):
                 original = candidate.url
                 break

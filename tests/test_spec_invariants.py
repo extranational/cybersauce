@@ -267,3 +267,22 @@ def test_inv_feed_attribution_origin_is_the_rows_own_link():
     cluster = _cluster(raw_html=CLAROTY)
     got = enrich._feed_attributions(cluster)
     assert [c.origin for c in got] == ["https://corp.test/story"]
+
+
+def test_inv_the_same_paper_is_not_published_as_both_coverage_and_source(
+        tmp_path, monkeypatch):
+    """[SP P5] Story llm-agent-context-exfiltration shipped Coverage
+    arxiv.org/html/2608.27800v1 and Source doi.org/10.48550/arxiv.2608.27800 --
+    the same paper twice. same_site() waved it through because the registrable
+    domains genuinely differ."""
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    cluster = _cluster(summary="paper at https://arxiv.org/html/2608.27800v1 "
+                               "doi https://doi.org/10.48550/arxiv.2608.27800")
+    client = _pages({})
+    monkeypatch.setattr(enrich, "synthesize", lambda *a, **k: _llm(
+        best_coverage_url="https://arxiv.org/html/2608.27800v1",
+        original_source_url="https://doi.org/10.48550/arxiv.2608.27800"))
+    result = enrich.enrich_cluster(cluster, _enrich_config(tmp_path), client)
+    assert result.best_coverage_url == "https://arxiv.org/html/2608.27800v1"
+    assert result.original_source_url is None, (
+        "coverage and source are the same paper under two URL forms")

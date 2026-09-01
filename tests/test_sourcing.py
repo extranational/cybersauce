@@ -348,3 +348,34 @@ def test_source_candidate_origin_is_per_call_not_per_link():
     a = sourcing.source_candidates("https://one.test/x", [link])[0]
     b = sourcing.source_candidates("https://two.test/y", [link])[0]
     assert (a.origin, b.origin) == ("https://one.test/x", "https://two.test/y")
+
+
+def test_document_id_collapses_arxiv_url_forms():
+    """[SP P5] abs/html/pdf and any version suffix are one paper."""
+    for url in ("https://arxiv.org/abs/2608.27800",
+                "https://arxiv.org/html/2608.27800v1",
+                "https://arxiv.org/html/2608.27800v3",
+                "https://arxiv.org/pdf/2608.27800",
+                "https://www.arxiv.org/abs/2608.27800"):
+        assert sourcing.document_id(url) == "arxiv:2608.27800", url
+
+
+def test_document_id_collapses_the_arxiv_doi():
+    """The 10.48550 prefix is arXiv's own DOI namespace; case varies in the wild."""
+    assert sourcing.document_id(
+        "https://doi.org/10.48550/arxiv.2608.27800") == "arxiv:2608.27800"
+    assert sourcing.document_id(
+        "https://doi.org/10.48550/arXiv.2608.27800") == "arxiv:2608.27800"
+
+
+def test_document_id_is_empty_when_no_rule_applies():
+    assert sourcing.document_id("https://claroty.test/team82.pdf") == ""
+    assert sourcing.document_id("https://doi.org/10.1000/other.123") == ""
+    assert sourcing.document_id("not a url") == ""
+
+
+def test_same_document_never_matches_two_unknown_urls():
+    """Empty ids must not collapse everything into one document."""
+    assert sourcing.same_document("https://a.test/x", "https://b.test/y") is False
+    assert sourcing.same_document("https://arxiv.org/abs/2608.27800",
+                                  "https://doi.org/10.48550/arXiv.2608.27800") is True

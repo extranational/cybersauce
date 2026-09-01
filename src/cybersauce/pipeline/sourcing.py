@@ -219,6 +219,46 @@ def corroborates(entity: str, url: str) -> bool:
 _ARXIV_ABS_RE = re.compile(r"^https?://(?:www\.)?arxiv\.org/abs/(?P<id>\d{4}\.\d{4,5})")
 
 
+# Known-equivalent URL forms, as an IDENTITY table rather than a rewrite.
+# rewrite_url changes what we publish; this only answers whether two URLs are
+# the same thing, so adding an equivalence here can never change a published
+# URL. arXiv is the first entry because it shipped the bug: story
+# llm-agent-context-exfiltration published arxiv.org/html/2608.27800v1 as
+# Coverage and doi.org/10.48550/arxiv.2608.27800 as Source -- one paper, two
+# registrable domains, so same_site() had nothing to compare.
+_ARXIV_PATH_RE = re.compile(r"^/(?:abs|html|pdf)/(\d{4}\.\d{4,5})")
+_ARXIV_DOI_RE = re.compile(r"^/10\.48550/arxiv\.(\d{4}\.\d{4,5})", re.IGNORECASE)
+
+
+def document_id(url: str) -> str:
+    """Canonical identity for URL forms known to denote ONE document.
+
+    Returns '' when no rule applies, which is the common case; callers must
+    treat '' as "unknown", never as a value that can match another ''.
+    """
+    path = urlparse(url).path
+    host = registrable(url)
+    if host == "arxiv.org":
+        match = _ARXIV_PATH_RE.match(path)
+        if match:
+            return f"arxiv:{match.group(1)}"
+    elif host == "doi.org":
+        match = _ARXIV_DOI_RE.match(path)
+        if match:
+            return f"arxiv:{match.group(1)}"
+    return ""
+
+
+def same_document(a: str, b: str) -> bool:
+    """True when two URLs are known forms of the same document.
+
+    Unknown forms never match, including two unknowns: an empty id means "no
+    rule", not "no document".
+    """
+    ida = document_id(a)
+    return bool(ida) and ida == document_id(b)
+
+
 def rewrite_url(url: str, page_links: list[str] | None = None) -> str:
     """Per-source canonicalization, applied before a URL is published.
 
