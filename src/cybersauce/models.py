@@ -129,6 +129,13 @@ class EnrichmentConfig:
     nvd_null_retry_hours: int = 24
     nvd_deadline_seconds: float = 300.0
     cveorg_enabled: bool = True
+    # Source-rate floors, per population. Split because the two differ by
+    # more than 2x and CVE volume dominates the mix, so a blended rate cannot
+    # move far enough to alarm -- which is how six spec violations shipped
+    # under a blended count for a month. See
+    # docs/superpowers/specs/2026-08-31-source-telemetry-baseline-design.md
+    source_rate_floor_cve: float = 0.15
+    source_rate_floor_noncve: float = 0.35
 
     @classmethod
     def from_dict(cls, data: dict) -> "EnrichmentConfig":
