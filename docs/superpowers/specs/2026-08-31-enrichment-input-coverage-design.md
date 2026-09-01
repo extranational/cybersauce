@@ -263,6 +263,30 @@ feed mining alone.
 That number is exactly computable offline: the gates are deterministic,
 unchanged by this work, and run against stored bytes.
 
+**Measured after implementation.** `citation_channel()` in
+`scripts/source_funnel.py`, against the 2026-08-31 corpus:
+
+```
+enriched stories 848, of which 247 harvested a citation
+and 601 harvested none (29.1% harvest rate)
+
+of the 601 zero-citation stories:
+   18  could not be matched back to their items
+   15  gain an attributed candidate from feed mining   2.6% of 583 matched
+    7  of those are domain-corroborated
+```
+
+Smaller than the funnel's 150 surviving items implies, and the gap is
+explained rather than explained away: only 848 of 7,655 clusters were ever
+enriched, so most attributed items belong to clusters that never became
+stories. 150 x (848/7,655) is about 17, and 15 is what that predicts.
+
+The concentration is the confirmation that matters. The top outlet behind the
+gains is `securityboulevard.com` (9 of the contributing items), which is one of
+the two outlets SF R8 named as refusing automated requests. C3 is a narrow
+backstop hitting close to where the spec said the hole was, not a broad win —
+and it should be reported that way. The broad win, if it comes, is C1/C2.
+
 **The C1/C2 effect is not measurable offline.** It depends on what live fetches
 return. It will be reported as a bounded structural claim — every enriched story
 now reads at least one of its own links before the budget is spent, where
