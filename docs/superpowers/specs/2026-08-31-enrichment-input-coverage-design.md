@@ -188,12 +188,24 @@ Feed-first ordering would enlarge exactly that risk rather than introduce it,
 which is why it stays rejected: the argument is one of degree, and this branch
 has no measurement that would justify the larger dose.
 
-**Rows with no `link` are skipped.** `same_site("", url)` is False for every
-url, because `registrable("")` returns `""` and `same_site` requires a non-empty
-left side. Without a base URL the R2 off-host gate silently passes everything,
-and a row would admit its own self-links as sources — the exact failure R2
-exists to prevent, on the channel with no other precision gate. No base, no
-mining.
+**Rows with no registrable host are skipped.** `same_site("", url)` is False for
+every url, because `registrable("")` returns `""` and `same_site` requires a
+non-empty left side. Without a host the R2 off-host gate silently passes
+everything, and a row would admit its own self-links as sources — the exact
+failure R2 exists to prevent, on the channel with no other precision gate.
+
+**The first draft tested the wrong property**, guarding on `if not base` —
+truthiness — while the rationale above is about R2 needing a *domain* to
+compare. A `urn:`, `tag:`, or bare-path link is a non-empty string with no
+host, and reproduced the bypass verbatim: the outlet's own related-story rail
+arrived at the R6 fallback as a publishable `Source:` with `domain_match=True`.
+Caught in review and fixed to `sourcing.registrable(base)`. Latent on today's
+corpus — all 12,152 items have a netloc — so closing it changed no measured
+yield.
+
+`registrable()` and not `pool.fetchable()`: fetchable would additionally drop
+paywalled-domain rows, whose feed HTML can still legitimately cite an external
+primary document. The property R2 needs is host presence and nothing more.
 
 **No new trust surface.** `_candidate_urls` already feeds
 `extract_urls(summary + raw_html)` into the pool, so URLs from this HTML are
@@ -257,7 +269,13 @@ Added alongside:
   stated as a test, not just as a claim.
 - A citation harvested from a re-read published page reaches the pool.
 - Fetched-page candidates outrank feed-mined ones (the C3 ordering decision).
-- A cluster row with no `link` is not mined.
+- A cluster row with no `link`, and one whose `link` has no host, are not mined
+  (`test_feed_rows_without_a_link_are_not_mined`,
+  `test_feed_rows_whose_link_has_no_host_are_not_mined`).
+- A published row link is still fetched before URLs scraped out of its own
+  summary (`test_a_published_article_still_outranks_urls_scraped_from_its_own
+  _text`) — the C1 tier rule, added after review found the first sort inverted
+  it.
 - Feed mining survives malformed `raw_html` without raising.
 
 Two `xfail(strict=True)` tests in the same file are **not** in scope —
