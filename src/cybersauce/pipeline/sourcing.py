@@ -263,6 +263,13 @@ class SourceCandidate:
     corroborated: bool
     domain_match: bool = False
     kind: str = "attribution"   # or "syndication"
+    # The page whose markup yielded this candidate. The 2026-08-03 spec is
+    # written in the frame of ONE article and its own citations ("the article
+    # names its own source"); without this field that frame is inexpressible
+    # downstream, because enrichment pools candidates from every page it reads
+    # and, until now, kept no record of which page produced which candidate.
+    # Defaults empty so a hand-built candidate is simply unattributed.
+    origin: str = ""
 
 
 def _page_organizations(sentences: tuple[str, ...]) -> list[str]:
@@ -357,7 +364,8 @@ def source_candidates(article_url: str, links: list[PageLink]) -> list[SourceCan
                                    sentence=link.sentence, entity=entity,
                                    corroborated=corroborated,
                                    domain_match=domain_match,
-                                   kind="syndication" if syndicated else "attribution"))
+                                   kind="syndication" if syndicated else "attribution",
+                                   origin=article_url))
     # domain match, then any corroboration, then the rest — stable within ties
     out.sort(key=lambda c: (not c.domain_match, not c.corroborated))
     return out

@@ -259,3 +259,11 @@ def test_inv_sf_r5_entity_named_upstream_of_its_link_still_corroborates():
     assert got and got[0].domain_match, (
         "entity named one sentence upstream of its own href; R5 requires the "
         f"scan to reach it (got {got})")
+
+
+def test_inv_feed_attribution_origin_is_the_rows_own_link():
+    """[SP P1] A feed candidate's origin is the article the RSS entry is,
+    not the feed. _feed_attributions passes the row link as the base."""
+    cluster = _cluster(raw_html=CLAROTY)
+    got = enrich._feed_attributions(cluster)
+    assert [c.origin for c in got] == ["https://corp.test/story"]

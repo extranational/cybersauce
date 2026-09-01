@@ -327,3 +327,24 @@ def test_has_path_ignores_query_and_fragment():
     assert sourcing.has_path("https://cyberscoop.com/#latest") is False
     assert sourcing.has_path("https://cyberscoop.com//") is False
     assert sourcing.has_path("cyberscoop.com/story") is False   # no host parsed
+
+
+def test_source_candidate_records_its_origin_page():
+    """[SP P1] The candidate remembers which page's markup produced it."""
+    article = "https://outlet.test/story"
+    link = sourcing.PageLink(
+        url="https://claroty.test/team82.pdf", anchor="the full report",
+        sentence="According to Claroty's report the exposure is widespread.")
+    got = sourcing.source_candidates(article, [link])
+    assert len(got) == 1
+    assert got[0].origin == article
+
+
+def test_source_candidate_origin_is_per_call_not_per_link():
+    """Two pages citing the same document yield two origins, not one."""
+    link = sourcing.PageLink(
+        url="https://claroty.test/team82.pdf", anchor="report",
+        sentence="According to Claroty's report the exposure is widespread.")
+    a = sourcing.source_candidates("https://one.test/x", [link])[0]
+    b = sourcing.source_candidates("https://two.test/y", [link])[0]
+    assert (a.origin, b.origin) == ("https://one.test/x", "https://two.test/y")
