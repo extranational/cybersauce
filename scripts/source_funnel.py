@@ -53,9 +53,9 @@ def funnel(rows) -> dict[str, int]:
     does not ship, which is the failure this whole exercise exists to close.
 
     Note what this measures: the gates applied to STORED feed html, which is
-    what the 2026-08-03 spec measured. Production applies them only to pages it
-    fetched over the network (enrich.py:456) and never to stored raw_html —
-    logged as drift in tests/test_spec_invariants.py.
+    what the 2026-08-03 spec measured. Since 2026-08-31 production reads this
+    channel too (enrich._feed_attributions), so this is no longer a
+    counterfactual -- it is a measurement of a live input.
     """
     counts = dict.fromkeys(STAGES, 0)
     for row in rows:
@@ -188,9 +188,9 @@ def report(conn) -> None:
     counts = funnel(rows)
 
     print("SOURCE FUNNEL - stored raw_html through the live gates")
-    print("  NOTE: production runs these gates only on FETCHED pages")
-    print("  (enrich.py:456); stored raw_html never reaches them. This")
-    print("  reproduces what the 2026-08-03 spec measured, with today's code.")
+    print("  Production reads this channel since 2026-08-31")
+    print("  (enrich._feed_attributions). Until then these gates ran only on")
+    print("  FETCHED pages and this column was measured but never used.")
     print()
     previous = None
     for stage in STAGES:
@@ -233,6 +233,88 @@ def report(conn) -> None:
     print("  than 2x and is dominated by CVE volume, which is why it never")
     print("  moved enough to alarm. Its denominator is per-run enriched")
     print("  clusters; the ledger above counts distinct stories ever recorded.")
+    print()
+
+    ch = citation_channel(conn)
+    matched = ch["zero"] - ch["unmatched"]
+    print("CITATION CHANNEL - what feed mining reaches")
+    print(f"  enriched stories {ch['enriched']}, of which {ch['cited']} harvested")
+    print(f"  a citation and {ch['zero']} harvested none ("
+          f"{_pct(ch['cited'], ch['enriched'])} harvest rate).")
+    print()
+    print(f"  of the {ch['zero']} zero-citation stories:")
+    print(f"    {ch['unmatched']:>5} could not be matched back to their items")
+    print(f"    {ch['gains']:>5} gain an attributed candidate from feed mining"
+          f"  {_pct(ch['gains'], matched)} of {matched} matched")
+    print(f"    {ch['gains_domain']:>5} of those are domain-corroborated -- the only")
+    print("          strength the R6 deterministic fallback may pick unreviewed")
+    print()
+    print("  C3 only. The fetch-ordering and re-read changes (C1/C2) alter what")
+    print("  the network returns and cannot be priced against a stored corpus.")
+
+
+def citation_channel(conn) -> dict:
+    """How many enriched stories that harvested NO citation gain one from feed
+    mining alone.
+
+    The question the 2026-08-31 input-coverage change has to answer: 601 of 848
+    enriched stories harvested zero citations, and a citation is what predicts
+    a source (87.0% with, 39.3% without). C3 opens the feed channel; this
+    counts who it reaches.
+
+    Runs the REAL enrich._feed_attributions over each story's own items, for
+    the same reason funnel() runs the real gates: a script measuring its own
+    copy reports on code that does not ship.
+
+    Scope, stated rather than hidden: only the C3 effect is computable here.
+    C1 (fetch ordering) and C2 (re-reading published pages) change which pages
+    come back from the network, so no offline corpus can price them.
+
+    Stories are matched to their items through items.cluster, rebuilding the
+    fingerprint the way stories.fingerprint does. The join is lossy -- the
+    label is LLM-written and drifts between runs -- so `unmatched` is reported
+    rather than absorbed into the denominator.
+    """
+    from cybersauce.pipeline.stories import fingerprint
+    from cybersauce.pipeline.triage import Cluster
+
+    grouped: dict[str, dict] = {}
+    for row in conn.execute(
+        "SELECT key, cluster, cve_ids, link, raw_html FROM items "
+        "WHERE cluster IS NOT NULL AND cluster <> ''"
+    ):
+        entry = grouped.setdefault(row["cluster"], {"rows": [], "cve": set()})
+        entry["rows"].append({"key": row["key"], "link": row["link"],
+                              "raw_html": row["raw_html"]})
+        entry["cve"] |= set(json.loads(row["cve_ids"] or "[]"))
+
+    by_fingerprint = {
+        fingerprint(label, sorted(e["cve"])): e for label, e in grouped.items()
+    }
+
+    enriched = {r[0] for r in conn.execute(
+        "SELECT DISTINCT fingerprint FROM discovery_sightings")}
+    cited = {r[0] for r in conn.execute(
+        "SELECT DISTINCT fingerprint FROM discovery_sightings "
+        "WHERE origin = 'citation'")}
+    zero = enriched - cited
+
+    out = {"enriched": len(enriched), "cited": len(cited), "zero": len(zero),
+           "unmatched": 0, "gains": 0, "gains_domain": 0}
+    for fp in zero:
+        entry = by_fingerprint.get(fp)
+        if entry is None:
+            out["unmatched"] += 1
+            continue
+        cluster = Cluster(label=fp, impact=0, kind="", cve_ids=[],
+                          keys=[r["key"] for r in entry["rows"]],
+                          rows=entry["rows"])
+        candidates = enrich._feed_attributions(cluster)
+        if candidates:
+            out["gains"] += 1
+        if any(c.domain_match for c in candidates):
+            out["gains_domain"] += 1
+    return out
 
 
 def main() -> None:
