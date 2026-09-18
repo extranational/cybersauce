@@ -814,7 +814,13 @@ def enrich_cluster(
             cluster, config, client, published or set(), telemetry)
         raw = synthesize(
             _build_prompt(cluster, material, config), config,
-            model=config.enrichment.model, max_tokens=1000)
+            model=config.enrichment.model, max_tokens=1500,
+            # A reasoning-capable enrichment model spends its whole 1000-token
+            # budget thinking and returns empty, silently degrading the story
+            # block to a bare title (part of the 2026-09-01 noise regression).
+            # 400 is plenty; the remaining headroom covers headline+tldr+bullets.
+            reasoning={"max_tokens": 400},
+        )
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
         return _build_enrichment(
             parsed, material, cluster, config, client, telemetry)

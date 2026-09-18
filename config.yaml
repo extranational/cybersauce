@@ -139,7 +139,7 @@ screen:
 # expensive enrichment (v0.3).
 triage:
   enabled: true
-  model: openai/gpt-5.6-luna-pro  # optional override; default = main model
+  model: z-ai/glm-5.3-flash  # optional override; default = main model
   batch_size: 50
   noise_warn_rate: 0.3            # per-source noise-rate warning threshold
   noise_warn_min_items: 10        # over trailing 7 days
@@ -195,7 +195,7 @@ enrichment:
                             # a fresh repost's web search surfaces as the primary;
                             # a fresh story citing a ~10-day-old advisory passes.
                             # Fail-open: a dateless page is kept.
-  model: openai/gpt-5.6-luna-pro  # optional override
+  model: z-ai/glm-5.3-flash  # optional override
   nvd_enabled: true
   nvd_max_per_run: 50       # the CVSS floor needs a score BEFORE it can gate,
                             # so this must cover pre-floor volume (p90 ~20

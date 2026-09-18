@@ -214,7 +214,17 @@ def run_triage(
             untrusted={"items_json"},
         )
         try:
-            raw = synthesize(envelope, config, model=model, max_tokens=4000)
+            raw = synthesize(
+                envelope, config, model=model, max_tokens=4000,
+                # The configured triage model may be a reasoning model; without
+                # a cap it spends its whole token budget thinking and returns
+                # empty (finish_reason=length, reasoning_tokens≈max_tokens),
+                # which silently defaults every item to impact-5/research —
+                # exactly the digest-noise regression seen 2026-09-01. 1000 is
+                # ample for this classification task and leaves the rest for
+                # the JSON payload.
+                reasoning={"max_tokens": 1000},
+            )
             parsed = json.loads(_strip_fences(raw))
             if not isinstance(parsed, dict):
                 raise ValueError("triage output is not a JSON object")
