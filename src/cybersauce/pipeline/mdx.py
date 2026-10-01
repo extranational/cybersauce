@@ -117,15 +117,32 @@ def build_prompt(template: str, report: str, date_iso: str) -> Envelope:
 # Reasoning budget for the frontmatter call. Its model override may be a
 # reasoning model; frontmatter conversion does not need deep reasoning.
 REASONING_MAX_TOKENS = 1000
-# The frontmatter is a few hundred tokens; this cap makes truncation of the
-# LLM output impossible while leaving ample headroom.
-FRONTMATTER_MAX_TOKENS = 1500
+# The frontmatter is a few hundred tokens of content, but its completion
+# budget is shared with the reasoning burst (OpenRouter counts reasoning
+# tokens inside max_tokens, and glm-5.2 ignores REASONING_MAX_TOKENS — a
+# measured draw spent 2971 of 3000 thinking). 3000 leaves room for a normal
+# ~600-token frontmatter; generate_frontmatter falls back on the truncation
+# that a reasoning-heavy draw can still produce.
+FRONTMATTER_MAX_TOKENS = 3000
+
+
+def _truncated_frontmatter(text: str) -> bool:
+    """True when the frontmatter was cut off by max_tokens: it opens with
+    '---' but never closes. A reasoning model can burn most of the budget
+    thinking and still return NON-empty content, so EmptyResponseError does
+    not catch it — and a fresh draw at the same budget often truncates the
+    same way, exhausting both of _build_mdx_content's attempts. validate()
+    raises 'missing closing frontmatter delimiter' for exactly this shape."""
+    body = strip_fences(text).strip()
+    if not body.startswith("---\n"):
+        return False  # some other defect; let validate() name it precisely
+    return body.find("\n---\n", 4) == -1 and not body.endswith("\n---")
 
 
 def generate_frontmatter(report: str, config: Config, date_iso: str) -> str:
     prompt = build_prompt(load_template(config.root), report, date_iso)
     try:
-        return synthesize(
+        text = synthesize(
             prompt,
             config,
             model=config.mdx.get("model"),
@@ -138,6 +155,13 @@ def generate_frontmatter(report: str, config: Config, date_iso: str) -> str:
             file=sys.stderr,
         )
         return synthesize(prompt, config, max_tokens=FRONTMATTER_MAX_TOKENS)
+    if _truncated_frontmatter(text):
+        print(
+            f"MDX frontmatter truncated by max_tokens, retrying on {config.model}",
+            file=sys.stderr,
+        )
+        return synthesize(prompt, config, max_tokens=FRONTMATTER_MAX_TOKENS)
+    return text
 
 
 def strip_fences(text: str) -> str:
