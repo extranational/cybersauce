@@ -460,3 +460,49 @@ def test_generate_fallback_empty_response_propagates(monkeypatch):
     with pytest.raises(EmptyResponseError):
         mdx.generate_frontmatter("report", config, "2026-08-13")
     assert len(calls) == 2  # one retry, not an infinite loop
+
+
+def test_truncated_frontmatter_detection():
+    # Complete frontmatter: never flagged, whether or not a body follows.
+    assert not mdx._truncated_frontmatter('---\ntitle: "x"\n---\n\nbody')
+    assert not mdx._truncated_frontmatter('---\ntitle: "x"\n---')
+    # ...including when the model wrapped it in a fence.
+    assert not mdx._truncated_frontmatter('```mdx\n---\ntitle: "x"\n---\n```')
+    # Cut off by max_tokens: opens with ---, never closes.
+    assert mdx._truncated_frontmatter('---\ntitle: "x"\nexcerpt: "cut off here')
+    # Not frontmatter at all is someone else's error — validate() names it.
+    assert not mdx._truncated_frontmatter("not frontmatter at all")
+
+
+def test_generate_falls_back_to_main_model_on_truncated_frontmatter(monkeypatch):
+    calls = []
+
+    def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
+        calls.append({"model": model, "max_tokens": max_tokens, "reasoning": reasoning})
+        if len(calls) == 1:
+            # Non-empty but cut off before the closing delimiter: this is what
+            # a reasoning-heavy draw produces, and EmptyResponseError misses it.
+            return '---\ntitle: "Critical RCE in Widget'
+        return '---\ntitle: "Critical RCE in WidgetServer"\n---'
+
+    monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
+    config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
+    out = mdx.generate_frontmatter("report", config, "2026-08-13")
+    assert out == '---\ntitle: "Critical RCE in WidgetServer"\n---'
+    assert len(calls) == 2
+    # Fallback: the configured main model, with no reasoning knob.
+    assert calls[1]["model"] is None
+    assert calls[1]["reasoning"] is None
+
+
+def test_generate_keeps_intact_primary_frontmatter(monkeypatch):
+    calls = []
+
+    def fake_synthesize(prompt, config, model=None, max_tokens=None, reasoning=None):
+        calls.append(model)
+        return '---\ntitle: "x"\n---'
+
+    monkeypatch.setattr(mdx, "synthesize", fake_synthesize)
+    config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
+    mdx.generate_frontmatter("report", config, "2026-08-13")
+    assert calls == ["z-ai/glm-5.2"]  # no needless second call
