@@ -46,8 +46,10 @@ def _search_tinyfish(query: str, count: int, config: Config) -> list[SearchResul
         raw = tinyfish.default_client().search(query, count)
     except Exception:  # noqa: BLE001 -- ProviderError, ConfigError (no key), anything
         return []
-    return [SearchResult(url=r["url"], title=r["title"], snippet=r["snippet"])
-            for r in raw]
+    return [SearchResult(url=r.get("url", ""), title=r.get("title") or "",
+                         snippet=r.get("snippet") or "")
+            for r in raw
+            if isinstance(r.get("url"), str) and r.get("url")]
 
 
 def _search_brave(

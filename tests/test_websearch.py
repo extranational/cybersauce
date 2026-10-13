@@ -151,3 +151,16 @@ def test_search_tinyfish_without_key_returns_empty(monkeypatch):
     monkeypatch.delenv("TINYFISH_API_KEY", raising=False)
     brave = httpx.Client(transport=httpx.MockTransport(_brave_must_not_run))
     assert websearch.search("q", brave, config=_tinyfish_config()) == []
+
+
+def test_search_tinyfish_skips_results_without_a_url(monkeypatch):
+    """A malformed entry must not sink the whole query: keep the good ones."""
+    monkeypatch.setenv("TINYFISH_API_KEY", "tf-key")
+    _fake_tinyfish(monkeypatch, lambda r: httpx.Response(200, json={"results": [
+        {"title": "no url here", "snippet": "S0"},
+        {"url": "", "title": "empty url", "snippet": "S1"},
+        {"url": "https://a.test/ok", "title": "T2", "snippet": "S2"},
+    ]}))
+    brave = httpx.Client(transport=httpx.MockTransport(_brave_must_not_run))
+    results = websearch.search("q", brave, config=_tinyfish_config())
+    assert [(r.url, r.title) for r in results] == [("https://a.test/ok", "T2")]
