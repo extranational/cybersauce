@@ -136,6 +136,13 @@ class EnrichmentConfig:
     # docs/superpowers/specs/2026-08-31-source-telemetry-baseline-design.md
     source_rate_floor_cve: float = 0.15
     source_rate_floor_noncve: float = 0.35
+    # native | native+tinyfish_fallback (enum checked in config.load_config).
+    # The fallback only fires after the native fetch fails; see
+    # enrich.fetch_readable_with_fallback.
+    fetch_provider: str = "native"
+    # urls/day ceiling, well under TinyFish's 1000/day API cap so a bad day
+    # degrades to native-only instead of hitting a 429 wall.
+    tinyfish_fetch_daily_budget: int = 500
 
     @classmethod
     def from_dict(cls, data: dict) -> "EnrichmentConfig":
@@ -176,6 +183,9 @@ class Config:
     enrichment: EnrichmentConfig = field(default_factory=EnrichmentConfig)
     paywalled_domains: list[str] = field(default_factory=list)
     stories_retention_days: int = 7
+    # Web-search provider: {"provider": "brave" | "tinyfish", "tinyfish_count": 5}.
+    # Empty dict = Brave, as before the TinyFish provider existed.
+    search: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.triage, dict):

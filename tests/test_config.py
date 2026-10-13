@@ -212,6 +212,37 @@ def test_unknown_section_key_is_a_config_error(tmp_path):
         load_config(tmp_path)
 
 
+def test_search_and_fetch_provider_defaults(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG)
+    config = load_config(tmp_path)
+    assert config.search == {"provider": "brave", "tinyfish_count": 5}
+    assert config.enrichment.fetch_provider == "native"
+    assert config.enrichment.tinyfish_fetch_daily_budget == 500
+
+
+def test_search_and_fetch_provider_overrides_merge(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG
+          + "search:\n  provider: tinyfish\n"
+          + "enrichment:\n  fetch_provider: native+tinyfish_fallback\n"
+          + "  tinyfish_fetch_daily_budget: 100\n")
+    config = load_config(tmp_path)
+    assert config.search == {"provider": "tinyfish", "tinyfish_count": 5}
+    assert config.enrichment.fetch_provider == "native+tinyfish_fallback"
+    assert config.enrichment.tinyfish_fetch_daily_budget == 100
+
+
+def test_unknown_search_provider_is_a_config_error(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG + "search:\n  provider: tinyfsh\n")
+    with pytest.raises(ConfigError, match="tinyfsh"):
+        load_config(tmp_path)
+
+
+def test_unknown_fetch_provider_is_a_config_error(tmp_path):
+    write(tmp_path, "config.yaml", VALID_CONFIG + "enrichment:\n  fetch_provider: tinyfish\n")
+    with pytest.raises(ConfigError, match="fetch_provider"):
+        load_config(tmp_path)
+
+
 def test_repo_sources_yaml_loads(tmp_path):
     """The shipped sources.yaml must parse: 47 RSS + tenable + 15 mastodon + 2 reddit + 16 nitter + KEV."""
     import shutil

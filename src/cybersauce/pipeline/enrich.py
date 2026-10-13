@@ -536,7 +536,7 @@ def _gather_material(
         query += " " + " ".join(cluster.cve_ids)
     results = screened_results(
         websearch.strip_paywalled(
-            websearch.search(query, client), config.paywalled_domains
+            websearch.search(query, client, config=config), config.paywalled_domains
         ),
         config, telemetry,
     )

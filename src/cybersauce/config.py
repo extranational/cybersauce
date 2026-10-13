@@ -64,6 +64,13 @@ _DEFAULT_SCREEN = {
     },
 }
 
+_DEFAULT_SEARCH = {"provider": "brave", "tinyfish_count": 5}
+
+# Enum-valued keys, checked at load so a typo fails at startup rather than
+# silently selecting the default provider.
+SEARCH_PROVIDERS = ("brave", "tinyfish")
+FETCH_PROVIDERS = ("native", "native+tinyfish_fallback")
+
 _DEFAULT_PAYWALLED = [
     "nytimes.com",
     "wsj.com",
@@ -102,6 +109,19 @@ def load_config(root: Path) -> Config:
         else:
             screen_cfg[name] = block
 
+    search_cfg = {**_DEFAULT_SEARCH, **(data.get("search") or {})}
+    if search_cfg["provider"] not in SEARCH_PROVIDERS:
+        raise ConfigError(
+            f"search.provider: unknown provider {search_cfg['provider']!r}"
+            f" (known: {', '.join(SEARCH_PROVIDERS)})"
+        )
+    fetch_provider = (data.get("enrichment") or {}).get("fetch_provider", "native")
+    if fetch_provider not in FETCH_PROVIDERS:
+        raise ConfigError(
+            f"enrichment.fetch_provider: unknown provider {fetch_provider!r}"
+            f" (known: {', '.join(FETCH_PROVIDERS)})"
+        )
+
     paywalled = data.get("paywalled_domains")
     paywalled = list(paywalled) if paywalled is not None else list(_DEFAULT_PAYWALLED)
 
@@ -126,6 +146,7 @@ def load_config(root: Path) -> Config:
             enrichment=data.get("enrichment") or {},
             paywalled_domains=paywalled,
             stories_retention_days=int(data.get("stories_retention_days", 7)),
+            search=search_cfg,
         )
     except ValueError as e:
         raise ConfigError(str(e)) from e

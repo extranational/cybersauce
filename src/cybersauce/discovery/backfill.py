@@ -76,7 +76,8 @@ def run(
     with _client() as client:
         for row in rows:
             results = websearch.strip_paywalled(
-                websearch.search(_query_for(row), client, freshness=BACKFILL_FRESHNESS),
+                websearch.search(_query_for(row), client,
+                                 freshness=BACKFILL_FRESHNESS, config=config),
                 config.paywalled_domains,
             )
             store.record_sightings(
