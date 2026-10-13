@@ -246,6 +246,19 @@ def fetch_readable(
         return None
     text, links = _text_and_links(resp.text, url)
     text = text[:PAGE_CHARS]
+    if not _screen_page(text, url, config, telemetry):
+        return None
+    return Page(text=text, links=links, published=_extract_published(resp.text, url))
+
+
+def _screen_page(
+    text: str, url: str, config: Config, telemetry: EnrichTelemetry,
+) -> bool:
+    """The enrichment_page gate, shared by the native fetch and the TinyFish
+    fallback so third-party text has exactly one way into the pipeline. True
+    only when the page survives every gate; every False leaves a screen_drops
+    record. Fails CLOSED on a quarantine, an engine-reported outage, and a
+    screener crash alike."""
     try:
         # Page text rides in "summary" because SafePrompt sends only
         # title+summary (safeprompt.py:23); heuristics scans every field.
@@ -254,7 +267,7 @@ def fetch_readable(
         )
         if verdict == screen.QUARANTINED:
             telemetry.record_drop(url, "enrichment_page", score, signals)
-            return None
+            return False
         errors = [m for m in engine_meta if "error" in m]
         if errors:
             # An engine that reports an outage without raising (SafePrompt
@@ -265,14 +278,114 @@ def fetch_readable(
                 url, "enrichment_page_error", score, signals,
                 error="; ".join(f"{m['engine']}: {m['error']}" for m in errors),
             )
-            return None
+            return False
     except Exception as e:  # noqa: BLE001 — a transient page is discardable
         # Fail CLOSED on a crash, same as stored rows now do — but here the
         # whole page is dropped, where a stored row would just be quarantined.
         # Record it anyway — an engine outage must not be invisible.
         telemetry.record_drop(url, "enrichment_page_error", 0.0, [], error=str(e)[:300])
-        return None  # screener crash: fail CLOSED for transient pages
-    return Page(text=text, links=links, published=_extract_published(resp.text, url))
+        return False  # screener crash: fail CLOSED for transient pages
+    return True
+
+
+FALLBACK_PROVIDER = "native+tinyfish_fallback"
+_BUDGET_KEY = "tinyfish_fetch_budget:"
+
+
+def fallback_enabled(config: Config) -> bool:
+    return config.enrichment.fetch_provider == FALLBACK_PROVIDER
+
+
+def _budget_key() -> str:
+    # The date in the key is the reset: yesterday's counter is simply never read.
+    return _BUDGET_KEY + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _budget_available(config: Config) -> bool:
+    """Fails CLOSED: if the counter cannot be read we cannot prove there is
+    budget left, and the fallback is optional."""
+    from cybersauce import store
+    try:
+        conn = store.connect(config.root)
+        try:
+            used = int(store.kv_get(conn, _budget_key()) or 0)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 -- best-effort; never raise out of enrichment
+        return False
+    return used < config.enrichment.tinyfish_fetch_daily_budget
+
+
+def _budget_consume(config: Config) -> None:
+    from cybersauce import store
+    try:
+        conn = store.connect(config.root)
+        try:
+            used = int(store.kv_get(conn, _budget_key()) or 0)
+            store.kv_set(conn, _budget_key(), str(used + 1))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 -- an unrecorded spend only loosens the cap by one
+        pass
+
+
+def _tinyfish_fetch_text(url: str) -> str | None:
+    """Readable text of one url via TinyFish, or None on any failure (no key,
+    provider error, per-url error, no content field)."""
+    from cybersauce.pipeline import tinyfish
+    try:
+        body = tinyfish.default_client().fetch([url])
+        for item in body["results"]:
+            raw = tinyfish.extract_content(item)
+            if raw is not None:
+                # format=html, so strip markup the same way the native path
+                # does; the anchors are discarded (see the caller).
+                text, _ = _text_and_links(raw, url)
+                return text or None
+    except Exception:  # noqa: BLE001 -- ProviderError, ConfigError (no key), anything
+        return None
+    return None
+
+
+def fetch_readable_with_fallback(
+    url: str, client: httpx.Client, config: Config,
+    telemetry: EnrichTelemetry | None = None,
+) -> Page | None:
+    """Native fetch first; TinyFish only where the native fetch itself failed
+    (403 / bot-block / timeout / non-HTML -- that IS the host scope, so no host
+    is routed to TinyFish pre-emptively). Where native succeeds the fallback
+    never runs, so citations are preserved.
+
+    A page the native path fetched but the SCREEN rejected is not retried: a
+    quarantine is a verdict on the content, and re-fetching the same url from a
+    second vendor to look for a cleaner copy is how a screen gets shopped
+    around. Detected by the drop count, since fetch_readable returns None for
+    both cases.
+    """
+    telemetry = telemetry if telemetry is not None else EnrichTelemetry()
+    drops = len(telemetry.screen_drops)
+    page = fetch_readable(url, client, config, telemetry)
+    if page is not None:
+        return page
+    if len(telemetry.screen_drops) != drops or not fallback_enabled(config):
+        return None
+    if not _budget_available(config):
+        return None
+    # Charged before the call, not after screening: the API quota is spent
+    # whether or not the page then survives, and the ceiling exists to protect
+    # that quota.
+    _budget_consume(config)
+    text = _tinyfish_fetch_text(url)
+    if text is None:
+        return None
+    text = text[:PAGE_CHARS]
+    if not _screen_page(text, url, config, telemetry):
+        return None
+    # links=[] and published=None are the accepted cost. TinyFetch returns bare
+    # URLs with no anchor text, sentence or source DOM (probe client: 23/46 native
+    # failures rescued, none with citations), so this page can never yield an
+    # original_source_url. Fallback-only, never a replacement, for that reason.
+    return Page(text=text, links=[], published=None)
 
 
 @dataclass
@@ -584,7 +697,7 @@ def _gather_material(
     for url in _interleave(own, [r.url for r in results if pool.fetchable(r.url)]):
         if len(pages) >= max_fetches:
             break
-        page = fetch_readable(url, client, config, telemetry)
+        page = fetch_readable_with_fallback(url, client, config, telemetry)
         if not page:
             continue
         pages.append((url, page.text))
