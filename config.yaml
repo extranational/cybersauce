@@ -170,6 +170,14 @@ publishing:
                                   # floor. KEV entries always publish; CVEs
                                   # with no score yet are held, not dropped.
 
+# Web-search provider for enrichment and `discover --backfill`. Defaults shown;
+# uncomment to change. tinyfish needs TINYFISH_API_KEY in .env and has no
+# recency filter, so Brave's freshness bound does not apply (the recency gate
+# in enrichment is then the only age bound).
+# search:
+#   provider: brave            # brave | tinyfish
+#   tinyfish_count: 5          # results requested from TinySearch
+
 # Per-story enrichment: Brave search (BRAVE_SEARCH_API_KEY in .env; optional,
 # degrades to in-corpus links) + page fetches + one LLM summary call.
 enrichment:
@@ -189,7 +197,12 @@ enrichment:
   # ratcheted up once live runs report the real split.
   source_rate_floor_cve: 0.15
   source_rate_floor_noncve: 0.35
-  max_source_age_days: 14   # drop a chosen Source/Coverage URL whose page is
+  # TinyFish fetch fallback, defaults shown. Runs only after the native fetch
+  # fails, and the page is screened like any other. It carries no links, so a
+  # rescued page can never supply an original source.
+  # fetch_provider: native                # native | native+tinyfish_fallback
+  # tinyfish_fetch_daily_budget: 500      # urls/day; TinyFish's own cap is 1000
+  max_source_age_days: 14  # drop a chosen Source/Coverage URL whose page is
                             # older than this many days vs the cluster's newest
                             # feed date. Catches a month-old canonical page that
                             # a fresh repost's web search surfaces as the primary;

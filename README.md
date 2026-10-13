@@ -138,6 +138,12 @@ uv run cybersauce inbox add https://some.blog
 
 **An LLM verdict alone never enables a source.** Review with `cybersauce candidates show <id>` (stored metrics, the evidence trail of how it was found, and the screened sample posts), then `candidates approve <id>` flips `approved → accepted`; accepted candidates merge into the source list on the next run.
 
+### Search and fetch providers (TinyFish)
+
+Both toggles are off by default; with them unset nothing changes. `search.provider: tinyfish` swaps Brave for TinySearch in enrichment and `discover --backfill` (needs `TINYFISH_API_KEY`; TinySearch has no recency filter, so only the downstream recency gate bounds result age). `enrichment.fetch_provider: native+tinyfish_fallback` retries a page through TinyFetch only after the native fetch fails (403, bot-block, timeout, non-HTML); the rescued text passes the same screen as any fetched page, and `enrichment.tinyfish_fetch_daily_budget` caps urls per UTC day.
+
+A rescued page carries no outbound links — TinyFetch returns bare URLs with no anchor text or sentence — so it can inform the summary but can never supply a story's original source. That is why it is a fallback and not a replacement.
+
 ## State
 
 Everything lives in `state/cybersauce.db` (SQLite, WAL mode, gitignored): items with status (`raw|vetted|quarantined`) and disposition (`pending|reported|expired`), candidates with their observation evidence trail, inbox drops, staged candidate history, and a `runs` log. On first open the old JSON state (`seen_cache.json`, `discovered.json`) is migrated in; those files and `last_run.json` are now obsolete and can be deleted. `state/scratch/*.json` holds per-adapter cursors.
