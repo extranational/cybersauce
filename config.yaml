@@ -7,7 +7,8 @@ slack_channel: "C0123456789"
 model: "openai/gpt-4.1-mini"
 base_url: "https://openrouter.ai/api/v1"
 
-# Only items published within this window are considered (dedupe catches overlap)
+# Only items published within this window are considered (dedupe catches overlap).
+# `cybersauce run --lookback-hours N` overrides this for one invocation.
 lookback_hours: 6
 
 # Timezone used for the report timestamp

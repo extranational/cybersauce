@@ -40,6 +40,17 @@ EXIT_SLACK = 3
 EXIT_MDX = 4
 
 
+def positive_int(value: str) -> int:
+    """Argparse type for hour/count overrides that must be greater than zero."""
+    try:
+        parsed = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("must be an integer") from e
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -56,9 +67,19 @@ def main() -> int:
 
     run_p = sub.add_parser("run", help="hourly pipeline: fetch, screen, report, post")
     run_p.add_argument("--dry-run", action="store_true", help="print report instead of posting")
+    run_p.add_argument(
+        "--lookback-hours",
+        type=positive_int,
+        help="override config.yaml lookback_hours for this run",
+    )
 
     fetch_p = sub.add_parser("fetch", help="ingest sources and print the health table")
     fetch_p.add_argument("--source", help="fetch only the source with this name")
+    fetch_p.add_argument(
+        "--lookback-hours",
+        type=positive_int,
+        help="override config.yaml lookback_hours for this fetch",
+    )
 
     report_p = sub.add_parser("report", help="digest vetted-but-unreported items")
     report_p.add_argument("--dry-run", action="store_true", help="print instead of posting")
@@ -111,6 +132,9 @@ def main() -> int:
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return EXIT_CONFIG
+
+    if getattr(args, "lookback_hours", None) is not None:
+        config.lookback_hours = args.lookback_hours
 
     try:
         if args.command == "fetch":

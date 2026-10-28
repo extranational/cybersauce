@@ -45,6 +45,15 @@ def test_repo_stories_memory_outlasts_a_news_cycle():
     assert cfg.stories_retention_days >= 30
 
 
+def test_repo_default_lookback_is_six_hours():
+    """The normal four-hour schedule has a two-hour overlap."""
+    import pathlib
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    cfg = load_config(repo_root)
+    assert cfg.lookback_hours == 6
+
+
 def test_missing_config_key_named(tmp_path):
     write(tmp_path, "config.yaml", "slack_channel: C123\n")
     with pytest.raises(ConfigError, match="model"):

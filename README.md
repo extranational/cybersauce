@@ -54,9 +54,11 @@ cp .env.example .env    # then fill in the two secrets
 ## Usage
 
 ```
-uv run cybersauce run                     # hourly: fetch → screen → report → post
+uv run cybersauce run                     # fetch → screen → report → post (6h lookback)
+uv run cybersauce run --lookback-hours 36 # one-run override for a daily weekend run
 uv run cybersauce run --dry-run           # prints the report; posts/marks nothing
 uv run cybersauce fetch                   # ingest only: per-source health table
+uv run cybersauce fetch --lookback-hours 36
 uv run cybersauce fetch --source "SANS ISC"
 uv run cybersauce report [--dry-run]      # manual digest / retry of unreported items
 uv run cybersauce discover [--dry-run]    # daily: discovery adapters + inbox drain
