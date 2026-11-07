@@ -1,9 +1,9 @@
-"""Write a validated MDX digest into the site checkout and push it to main.
+"""Write a validated MDX digest into the site checkout and push it to a branch.
 
 Per docs/digest-feed-authoring-spec.md: automated commits
 touch only content/digests/ (never `git add -A`), use the commit message
 convention `content(digests): <ts> digest`, and on push rejection do one
-`git pull --rebase origin main` then push again — content-only commits never
+`git pull --rebase origin <branch>` then push again — content-only commits never
 conflict because nothing else touches that directory.
 
 Auth: the gh CLI's git credential helper on the host (see DEPLOY.md). No
@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+
+from . import pages
 
 GIT_TIMEOUT = 120  # seconds per git command
 CONTENT_DIR = Path("content") / "digests"
@@ -43,8 +45,10 @@ def publish(
     site_repo: Path,
     timestamp: str,
     content_dir: Path = CONTENT_DIR,
+    branch: str = "main",
+    verify: "pages.VerifySpec | None" = None,
 ) -> Path:
-    """Write <content_dir>/<filename>, commit, push to origin main.
+    """Write <content_dir>/<filename>, commit, and push to ``origin/branch``.
     Returns the written path. Raises PublishError on any failure.
 
     The commit scope is derived from content_dir.name, so the message stays
@@ -70,13 +74,41 @@ def publish(
             return dest
         raise PublishError(f"git commit failed: {_excerpt(commit)}")
 
-    push = _git(["push", "origin", "main"], site_repo)
+    push = _git(["push", "origin", branch], site_repo)
     if push.returncode != 0:
-        rebase = _git(["pull", "--rebase", "origin", "main"], site_repo)
+        rebase = _git(["pull", "--rebase", "origin", branch], site_repo)
         if rebase.returncode != 0:
             raise PublishError(f"git pull --rebase failed: {_excerpt(rebase)}")
-        push = _git(["push", "origin", "main"], site_repo)
+        push = _git(["push", "origin", branch], site_repo)
         if push.returncode != 0:
             raise PublishError(f"git push failed after rebase: {_excerpt(push)}")
 
+    if verify is not None:
+        _verify_live(verify, site_repo, content_dir, filename)
+
     return dest
+
+
+def _verify_live(
+    verify: "pages.VerifySpec", site_repo: Path, content_dir: Path, filename: str
+) -> None:
+    """Prove the pushed digest is live; raise with the classification if not.
+
+    The push already happened, so a failure here means "in git but not on the
+    site" -- the case that used to be invisible because the log line only ever
+    said `published <path>`. Reporting it as a PublishError surfaces it in the
+    run record instead of leaving a silently missing post.
+    """
+    head = _git(["rev-parse", "HEAD"], site_repo)
+    sha = head.stdout.strip()
+    if head.returncode != 0 or not sha:
+        raise PublishError(f"git rev-parse HEAD failed: {_excerpt(head)}")
+
+    url = verify.url_for(content_dir, filename)
+    outcome = pages.verify_published(verify, url, sha)
+    if not outcome.ok:
+        raise PublishError(
+            f"pushed {sha[:7]} but {url} is not live ({outcome.status}): "
+            f"{outcome.message()}"
+        )
+    print(f"verified live: {url} ({outcome.status})")

@@ -9,7 +9,7 @@ base_url: "https://openrouter.ai/api/v1"
 
 # Only items published within this window are considered (dedupe catches overlap).
 # `cybersauce run --lookback-hours N` overrides this for one invocation.
-lookback_hours: 6
+lookback_hours: 7
 
 # Timezone used for the report timestamp
 timezone: "America/Los_Angeles"
@@ -73,10 +73,27 @@ curation:
 mdx:
   enabled: true
   site_repo: ../site      # site checkout, relative to this repo's root
+  branch: main           # staging while validating local takeover; use main for production
   model: z-ai/glm-5.2       # optional override for the MDX call
   # content_dir: content/digests  # target dir in the site repo; the commit
                                      # scope is derived from its last segment
                                      # (content(<name>): <ts> digest)
+  # Prove the digest is live after the push. A log line saying `published` only
+  # proves git was written; Pages can ignore a push entirely (no deployment row)
+  # or fail the build. Polls the URL, then reads the project's deployment record
+  # for the pushed commit and retriggers ONLY when nothing was ever enqueued.
+  # Credentials come from ~/.hermes/.env (the publisher only loads this repo's
+  # .env, so host-wide secrets are resolved via that fallback).
+  verify:
+    enabled: true
+    project: site-project          # Pages project name — NOT the repo name (site)
+    site_base_url: https://example.com
+    token_env: CF_PAGES_API_TOKEN
+    account_id_env: CLOUDFLARE_ACCOUNT_ID
+    deploy_hook_env: CF_PAGES_DEPLOY_HOOK_SITE
+    poll_interval_s: 20      # Pages builds of this site take ~2-3 min
+    build_timeout_s: 420
+    retrigger: true          # deploy hook only; a failed build is never re-pushed
 
 # Ingestion security screen (raw -> vetted|quarantined). Flagged rows are
 # quarantined and reviewable via `cybersauce quarantine list/show/release`.

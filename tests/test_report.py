@@ -230,7 +230,7 @@ def test_mdx_enabled_publishes_and_records(conn, monkeypatch):
     )
     published = {}
 
-    def fake_publish(content, filename, site_repo, ts, content_dir=None):
+    def fake_publish(content, filename, site_repo, ts, content_dir=None, branch="main", **kwargs):
         published.update(filename=filename, site_repo=site_repo)
         return site_repo / "content" / "digests" / filename
 
@@ -343,7 +343,7 @@ def test_mdx_retries_frontmatter_once_on_validation_failure(conn, monkeypatch):
                         lambda text: "## 🔓 VULNERABILITIES & CVEs\n\n- Patch now.")
     monkeypatch.setattr(
         report.publish, "publish",
-        lambda content, filename, site_repo, ts, content_dir=None: site_repo / filename,
+        lambda content, filename, site_repo, ts, content_dir=None, branch="main", **kwargs: site_repo / filename,
     )
     code = report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn)
     assert code == 0
@@ -395,7 +395,7 @@ def test_cve_only_digest_titles_mdx_from_top_cve(pipeline_env, monkeypatch):
     published = {}
     monkeypatch.setattr(
         report.publish, "publish",
-        lambda content, filename, site_repo, ts, content_dir=None: published.setdefault("content", content),
+        lambda content, filename, site_repo, ts, content_dir=None, branch="main", **kwargs: published.setdefault("content", content),
     )
     assert report.run([], config, conn) == 0
     assert 'title: "Auth bypass"' in published["content"]

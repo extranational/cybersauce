@@ -18,7 +18,7 @@ from pathlib import Path
 from cybersauce import runlock, store
 from cybersauce.config import ConfigError, require_env
 from cybersauce.models import Config, Source
-from cybersauce.pipeline import mdx, mdx_body, publish, slack
+from cybersauce.pipeline import mdx, mdx_body, pages, publish, slack
 from cybersauce.pipeline.synthesize import NO_RELEVANT_ITEMS, clean_report, synthesize
 from cybersauce.report_context import (
     build_assembly_context,
@@ -708,9 +708,11 @@ def _publish_mdx(
         filename = mdx.filename_for(now)
         site_repo = (config.root / config.mdx.get("site_repo", "../site")).resolve()
         content_dir = Path(config.mdx.get("content_dir", "content/digests"))
+        branch = config.mdx.get("branch", "main")
+        verify = pages.VerifySpec.from_config(config.mdx.get("verify") or {})
         path = publish.publish(
             content, filename, site_repo, filename.removesuffix(".mdx"),
-            content_dir=content_dir,
+            content_dir=content_dir, branch=branch, verify=verify,
         )
     except Exception as e:
         print(f"MDX publish failure: {e}", file=sys.stderr)

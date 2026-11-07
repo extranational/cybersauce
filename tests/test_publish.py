@@ -53,6 +53,18 @@ def test_success_writes_file_and_runs_add_commit_push(monkeypatch, site_repo):
     assert all(c[1]["cwd"] == str(site_repo) for c in fake.calls)
 
 
+def test_custom_branch_is_used_for_push_and_rebase(monkeypatch, site_repo):
+    fake = FakeGit([OK, OK, (1, "", "rejected: fetch first"), OK, OK])
+    monkeypatch.setattr(publish.subprocess, "run", fake)
+
+    publish.publish(CONTENT, FILENAME, site_repo, TS, branch="staging")
+
+    cmds = [c[0] for c in fake.calls]
+    assert cmds[2] == ("git", "push", "origin", "staging")
+    assert cmds[3] == ("git", "pull", "--rebase", "origin", "staging")
+    assert cmds[4] == ("git", "push", "origin", "staging")
+
+
 def test_rejected_push_rebases_and_retries(monkeypatch, site_repo):
     fake, _ = run_publish(
         monkeypatch,
@@ -119,3 +131,56 @@ def test_missing_checkout_raises(monkeypatch, tmp_path):
 def test_not_a_git_repo_raises(monkeypatch, tmp_path):
     with pytest.raises(publish.PublishError, match="checkout"):
         publish.publish(CONTENT, FILENAME, tmp_path, TS)  # exists, but no .git
+
+
+# ---- post-push verification ----------------------------------------------
+
+SHA = "6f2667bbdee6af39f8db91b41e485ed9f7acfd33"
+SPEC = publish.pages.VerifySpec(
+    site_base_url="https://www.example.com", project="site-project"
+)
+
+
+def run_with_verify(monkeypatch, site_repo, outcome):
+    """publish() + rev-parse HEAD + a stubbed verify_published."""
+    fake = FakeGit([OK, OK, OK, (0, SHA + "\n", "")])
+    monkeypatch.setattr(publish.subprocess, "run", fake)
+    seen = {}
+    monkeypatch.setattr(
+        publish.pages,
+        "verify_published",
+        lambda spec, url, sha: seen.update(spec=spec, url=url, sha=sha) or outcome,
+    )
+    result = publish.publish(CONTENT, FILENAME, site_repo, TS, verify=SPEC)
+    return fake, seen, result
+
+
+def test_verify_runs_against_the_pushed_sha_and_live_url(monkeypatch, site_repo):
+    fake, seen, _ = run_with_verify(
+        monkeypatch, site_repo, publish.pages.Outcome(True, publish.pages.LIVE)
+    )
+    assert [c[0] for c in fake.calls][-1] == ("git", "rev-parse", "HEAD")
+    assert seen["sha"] == SHA
+    assert seen["url"] == "https://www.example.com/digests/2026-07-14-1500/"
+    assert seen["spec"] is SPEC
+
+
+def test_verify_failure_raises_after_a_successful_push(monkeypatch, site_repo):
+    outcome = publish.pages.Outcome(
+        False, publish.pages.NEVER_ENQUEUED, "no deployment enqueued for 6f2667b"
+    )
+    with pytest.raises(publish.PublishError) as err:
+        run_with_verify(monkeypatch, site_repo, outcome)
+    message = str(err.value)
+    assert "not live" in message and "never_enqueued" in message
+    # the digest was still written and pushed -- only the live check failed
+    assert (site_repo / "content" / "digests" / FILENAME).exists()
+
+
+def test_no_verify_spec_means_no_rev_parse_and_no_http(monkeypatch, site_repo):
+    fake, _ = run_publish(monkeypatch, site_repo, [OK, OK, OK])
+    assert [c[0] for c in fake.calls] == [
+        ("git", "add", "content/digests/" + FILENAME),
+        ("git", "commit", "-m", f"content(digests): {TS} digest"),
+        ("git", "push", "origin", "main"),
+    ]
