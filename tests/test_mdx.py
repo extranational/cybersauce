@@ -1,5 +1,6 @@
 """MDX generation output validation: frontmatter schema, anti-fabrication,
 body rules. Pure — no LLM, no git."""
+import json
 import re
 from datetime import datetime, timezone
 
@@ -244,7 +245,7 @@ def test_filename_and_date_iso():
 
 # --- repair: deterministic fixes for LLM slips ------------------------------
 
-def test_repair_fits_overlong_title_at_word_boundary():
+def test_repair_preserves_overlong_title_for_rewriting():
     long_title = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
                   " CVE-2026-15410 Exploited in the Wild")
     content = GOOD_MDX.replace('title: "Critical RCE in WidgetServer"',
@@ -252,10 +253,8 @@ def test_repair_fits_overlong_title_at_word_boundary():
     repaired = mdx.repair_frontmatter(content)
     import re
     title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
-    assert len(title) <= mdx.TITLE_MAX
-    assert not title.endswith((" ", ",", ";", ":", "-"))
-    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
-    assert " and" not in title[-4:]      # no dangling connector
+    assert title == long_title
+    assert "title exceeds" in errors_of(repaired)
 
 
 def test_repair_leaves_short_title_and_top_stories_untouched():
@@ -292,7 +291,7 @@ def test_repair_replaces_leading_digit_title_with_top_story_headline():
     assert check(repaired)
 
 
-def test_repair_fits_top_story_headline_used_as_replacement_title():
+def test_repair_preserves_long_top_story_for_rewriting():
     long_headline = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
                       " CVE-2026-15410 Exploited in the Wild")
     broken = swap_frontmatter_title('title: "CyberSauce Intel — now"')
@@ -302,9 +301,8 @@ def test_repair_fits_top_story_headline_used_as_replacement_title():
     )
     repaired = mdx.repair_frontmatter(broken)
     title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
-    assert len(title) <= mdx.TITLE_MAX
-    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
-    assert check(repaired)
+    assert title == long_headline
+    assert "title exceeds" in errors_of(repaired)
 
 
 def test_repair_leaves_generic_title_when_no_top_stories_to_borrow_from():
@@ -354,15 +352,15 @@ def test_repair_prefers_report_story_headline_over_fallback_title():
     assert "weaker CVE headline" not in repaired
 
 
-def test_repair_fallback_title_still_fits_overlong_headline():
+def test_repair_preserves_long_fallback_for_rewriting():
     long_headline = ("SonicWall SMA 1000 Zero-Day Vulnerabilities CVE-2026-15409 and"
                      " CVE-2026-15410 Exploited in the Wild")
     broken = swap_frontmatter_title('title: "CyberSauce Intel — now"')
     broken = re.sub(r"\ntop_stories:.*?\n---\n", "\n---\n", broken, flags=re.S)
     repaired = mdx.repair_frontmatter(broken, "", fallback_title=long_headline)
     title = re.search(r'^title: "(.*)"$', repaired, re.M).group(1)
-    assert len(title) <= mdx.TITLE_MAX
-    assert title.startswith("SonicWall SMA 1000 Zero-Day Vulnerabilities")
+    assert title == long_headline
+    assert "title exceeds" in errors_of(repaired)
 
 
 def test_best_report_headline_picks_highest_impact():
@@ -405,12 +403,81 @@ def test_repair_never_escapes_frontmatter():
     assert check(repaired)
 
 
-def test_repair_still_fits_overlong_title_alongside_escaping():
+def test_repair_never_clips_overlong_title():
     long_title = "Critical Remote Code Execution Chain Discovered in WidgetServer Core Affecting Many Versions"
     text = swap('title: "Critical RCE in WidgetServer"\n', f'title: "{long_title}"\n')
     title = re.search(r'^title: "(.*)"$', mdx.repair_frontmatter(text), re.M).group(1)
-    assert len(title) <= mdx.TITLE_MAX
-    assert title.startswith("Critical Remote Code Execution Chain Discovered in WidgetServer")
+    assert title == long_title
+
+
+@pytest.mark.parametrize("headline,shorter", [
+    ("Maersk confirms breach of legacy system as WhiteArmor demands $5 million ransom",
+     "Maersk confirms legacy system breach; WhiteArmor demands $5 million"),
+    ("Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including exploited Outlook zero-day",
+     "Microsoft patches 1,094 flaws, including exploited Outlook zero-day"),
+])
+def test_long_title_is_rewritten_without_changing_other_content(monkeypatch, headline, shorter):
+    text = swap_frontmatter_title(f'title: "{headline}"')
+    calls = []
+
+    def rewrite(prompt, config, **kwargs):
+        calls.append((prompt, kwargs))
+        assert headline in prompt.user
+        assert headline not in prompt.system
+        assert "complete" in prompt.system
+        return json.dumps({"title": shorter})
+
+    monkeypatch.setattr(mdx, "synthesize", rewrite)
+    config = make_config(mdx={"model": "test/mdx"})
+    rewritten = mdx.rewrite_title(text, SOURCE_REPORT, config)
+    import yaml
+    before = yaml.safe_load(text.split("---")[1])
+    after = yaml.safe_load(rewritten.split("---")[1])
+    assert after.pop("title") == shorter
+    before.pop("title")
+    assert before == after
+    assert rewritten.split("\n---", 1)[1] == text.split("\n---", 1)[1]
+    assert check(rewritten)
+    assert len(calls) == 1
+    assert calls[0][1]["model"] == "test/mdx"
+
+
+@pytest.mark.parametrize("bad_title,full_title", [
+    ("Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including",
+     "Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including exploited Outlook zero-day"),
+    ("Maersk confirms breach of legacy system as WhiteArmor demands $5",
+     "Maersk confirms breach of legacy system as WhiteArmor demands $5 million ransom"),
+])
+def test_clipped_titles_fail_validation_and_are_rewritten(monkeypatch, bad_title, full_title):
+    text = swap_frontmatter_title(f'title: "{bad_title}"').replace(
+        '  - title: "Critical RCE in WidgetServer"', f'  - title: "{full_title}"')
+    assert "title" in errors_of(text)
+    shorter = "Maersk confirms legacy system breach" if "Maersk" in bad_title else "Microsoft patches exploited Outlook zero-day"
+    monkeypatch.setattr(mdx, "synthesize", lambda *a, **k: json.dumps({"title": shorter}))
+    assert check(mdx.rewrite_title(text, SOURCE_REPORT, make_config()))
+
+
+@pytest.mark.parametrize("response", [
+    'not JSON', '[]', '{"title": ""}', '{"title": null}',
+    json.dumps({"title": "X" * 71}),
+    '{"title": "Microsoft patches flaws including"}',
+    '{"title": "CyberSauce Intel digest"}',
+])
+def test_invalid_rewrite_is_rejected(monkeypatch, response):
+    text = swap_frontmatter_title(f'title: "{"X" * 71}"')
+    monkeypatch.setattr(mdx, "synthesize", lambda *a, **k: response)
+    with pytest.raises(mdx.MdxValidationError):
+        mdx.rewrite_title(text, SOURCE_REPORT, make_config())
+
+
+def test_valid_title_needs_no_extra_model_call(monkeypatch):
+    def unexpected(*a, **k):
+        raise AssertionError("valid headline must not need rewriting")
+    monkeypatch.setattr(mdx, "synthesize", unexpected)
+    assert mdx.rewrite_title(GOOD_MDX, SOURCE_REPORT, make_config()) == GOOD_MDX
+    # A genuine $5 price must not be treated as a clipped $5 million amount.
+    text = swap_frontmatter_title('title: "Vendor lowers subscription price to $5"')
+    assert mdx.rewrite_title(text, SOURCE_REPORT, make_config()) == text
 
 
 def test_generate_falls_back_to_main_model_on_empty_response(monkeypatch):

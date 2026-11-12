@@ -686,6 +686,7 @@ def _build_mdx_content(
             fallback_title=fallback_title,
         )
         try:
+            front = mdx.rewrite_title(front, report_text, config)
             return mdx.validate(front + "\n\n" + body, date_iso, report_text)
         except mdx.MdxValidationError as e:
             last_error = e

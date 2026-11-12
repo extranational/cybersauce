@@ -1,13 +1,14 @@
 """Generate and validate a Digest Feed MDX digest from the posted Slack report.
 
-The LLM writes the complete file (frontmatter + body) per
-docs/digest-feed-authoring-spec.md; validate() enforces the
+The LLM writes frontmatter, including a complete headline within the title
+limit; mdx_body renders the body. validate() enforces the authoring
 spec strictly before anything is written, because a malformed file blocks the
 the site's Cloudflare Pages deploy. URLs are only trusted if they appear in the
 source Slack report (anti-fabrication).
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime
@@ -184,28 +185,107 @@ def _escape_body(body: str) -> str:
     return _UNESCAPED_BRACE_RE.sub(lambda m: "\\" + m.group(0), body)
 
 
-def _fit_title(title: str) -> str:
-    if len(title) <= TITLE_MAX:
-        return title
-    cut = title[:TITLE_MAX].rsplit(" ", 1)[0].rstrip(" ,;:—–-")
-    while cut.rsplit(" ", 1)[-1].lower() in {"and", "or", "in", "of", "the", "a", "to"}:
-        cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:—–-")
-    return cut
+def _title_violations(title: str, source_titles: list[str]) -> list[str]:
+    violations = []
+    if len(title) > TITLE_MAX:
+        violations.append(f"title exceeds {TITLE_MAX} chars; rewrite it as a complete shorter headline")
+    if _is_generic_title(title):
+        violations.append("title must be the top story's headline, not a generic/timestamped label")
+    if "\n" in title or "\r" in title:
+        violations.append("title must be a single line")
+    if re.search(r"\b(and|or|in|of|the|a|an|to|including|as|with|for|from|by)\W*$", title, re.I):
+        violations.append("title ends with an incomplete phrase; rewrite the whole headline")
+    # Do not turn '$5 million' into '$5'. A standalone price such as '$5'
+    # remains valid when the source does not supply a missing magnitude.
+    if re.search(r"[$£€]\d[\d,.]*$", title):
+        for source in source_titles:
+            if source.casefold().startswith(title.casefold()) and re.match(
+                r"\s*(million|billion|trillion|thousand|[mbkt])\b",
+                source[len(title):], re.I,
+            ):
+                violations.append("title cuts off a monetary amount; preserve its magnitude")
+                break
+    return violations
+
+
+def _source_titles(front: dict, source_report: str) -> list[str]:
+    titles = [_unescape_mrkdwn(h) for _, h in _STORY_HEADLINE_RE.findall(source_report)]
+    stories = front.get("top_stories")
+    if isinstance(stories, list):
+        titles += [s["title"] for s in stories
+                   if isinstance(s, dict) and isinstance(s.get("title"), str)]
+    return titles
+
+
+def rewrite_title(text: str, source_report: str, config: Config) -> str:
+    """Rewrite an invalid title without clipping it or changing other fields.
+
+    Malformed YAML is left for validate(). Invalid rewrites raise the same
+    validation error so the worker's bounded retry applies to them too.
+    """
+    parts = text.split("\n---", 1)
+    if not text.startswith("---\n") or len(parts) != 2:
+        return text
+    try:
+        front = yaml.safe_load(parts[0][4:])
+    except yaml.YAMLError:
+        return text
+    if not isinstance(front, dict):
+        return text
+    title = front.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return text
+    sources = _source_titles(front, source_report)
+    violations = _title_violations(title, sources)
+    if not violations:
+        return text
+    prompt = build_envelope(
+        'Rewrite the selected digest headline into a complete, faithful headline '
+        f'of at most {TITLE_MAX} characters. Keep the same story and its main news. '
+        'Remove secondary details or rephrase; never clip a prefix, end with a '
+        'dangling connector, or drop a monetary magnitude. Do not invent facts. '
+        'Return ONLY a JSON object with one string field, "title".\n---USER---\n'
+        'HEADLINE AND VALIDATION FEEDBACK:\n{candidate}\nSOURCE REPORT:\n{report}',
+        {"candidate": json.dumps({"title": title, "problems": violations,
+                                  "source_headlines": sources}, ensure_ascii=False),
+         "report": source_report},
+        untrusted={"candidate", "report"},
+    )
+    try:
+        response = synthesize(
+            prompt, config, model=config.mdx.get("model"),
+            max_tokens=FRONTMATTER_MAX_TOKENS,
+            reasoning={"max_tokens": REASONING_MAX_TOKENS},
+        )
+    except EmptyResponseError as e:
+        raise MdxValidationError(["title rewrite returned no content"]) from e
+    try:
+        result = json.loads(strip_fences(response))
+    except (ValueError, TypeError) as e:
+        raise MdxValidationError(["title rewrite must return a JSON object"]) from e
+    if (not isinstance(result, dict) or set(result) != {"title"}
+            or not isinstance(result["title"], str) or not result["title"].strip()):
+        raise MdxValidationError(["title rewrite must return one non-empty title string"])
+    rewritten = result["title"].strip()
+    violations = _title_violations(rewritten, sources + [title])
+    if violations:
+        raise MdxValidationError(violations)
+    front["title"] = rewritten
+    return "---\n" + yaml.safe_dump(front, sort_keys=False, allow_unicode=True) + "---" + parts[1]
 
 
 def repair_frontmatter(
     text: str, source_report: str = "", fallback_title: str | None = None
 ) -> str:
     r"""Deterministic fixes for LLM frontmatter slips that validate() would
-    reject: an over-long title is cut at a word boundary; a
-    generic/timestamped title is replaced with top_stories[0]'s title, or the
+    reject: a generic/timestamped title is replaced with top_stories[0]'s title, or the
     highest-impact headline from source_report when top_stories is unusable, or
     the caller-supplied fallback_title as a last resort. That last tier exists
     for a CVE-roundup-only digest: it has no story block to borrow a headline
     from, so the worker passes the top CVE's headline (cve.top_headline) here.
     Body escaping now lives in mdx_body.render_body, so this touches only the
-    frontmatter title line."""
-    def fit(match: re.Match) -> str:
+    frontmatter title line. Long titles are kept intact for rewrite_title()."""
+    def replace_generic(match: re.Match) -> str:
         title = match.group(2)
         if _is_generic_title(title):
             top_story = _TOP_STORY_TITLE_RE.search(text)
@@ -213,9 +293,9 @@ def repair_frontmatter(
                 title = top_story.group(1)
             else:
                 title = _best_report_headline(source_report) or fallback_title or title
-        return f"{match.group(1)}{_fit_title(title)}{match.group(3)}"
+        return f"{match.group(1)}{title}{match.group(3)}"
 
-    return _TITLE_LINE_RE.sub(fit, text, count=1)
+    return _TITLE_LINE_RE.sub(replace_generic, text, count=1)
 
 
 def filename_for(now: datetime) -> str:
@@ -261,10 +341,8 @@ def validate(text: str, expected_date: str, source_report: str) -> str:
     if "title" in front:
         if not isinstance(title, str) or not title.strip():
             violations.append("title must be a non-empty string")
-        elif len(title) > TITLE_MAX:
-            violations.append(f"title exceeds {TITLE_MAX} chars")
-        elif _is_generic_title(title):
-            violations.append("title must be the top story's headline, not a generic/timestamped label")
+        else:
+            violations.extend(_title_violations(title, _source_titles(front, source_report)))
 
     excerpt = front.get("excerpt")
     if "excerpt" in front:

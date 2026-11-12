@@ -367,6 +367,73 @@ def test_mdx_gives_up_after_one_retry_on_persistent_failure(conn, monkeypatch):
     assert "closing frontmatter delimiter" in store.latest_run(conn, "report")["mdx_error"]
 
 
+def test_mdx_build_rewrites_long_fallback_title(monkeypatch):
+    date = "2026-11-12T20:01:00Z"
+    long_title = "Maersk confirms breach of legacy system as WhiteArmor demands $5 million ransom"
+    shorter = "Maersk confirms legacy system breach; WhiteArmor demands $5 million"
+    front = make_frontmatter(date).replace("Critical RCE in WidgetServer", "CyberSauce Intel digest")
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", lambda *a: front)
+    monkeypatch.setattr(report.mdx_body, "render_body", lambda text: "## Incidents\n\n- Full story")
+    calls = []
+
+    def rewrite(prompt, *a, **k):
+        calls.append(prompt)
+        assert long_title in prompt.user
+        return '{"title": "' + shorter + '"}'
+
+    monkeypatch.setattr(report.mdx, "synthesize", rewrite)
+    content = report._build_mdx_content("no story blocks", make_config(), date, long_title)
+    assert shorter in content
+    assert "## Incidents\n\n- Full story" in content
+    assert len(calls) == 1
+
+
+def test_mdx_invalid_title_rewrite_cannot_publish(conn, monkeypatch):
+    seed(conn)
+    patch_llm(monkeypatch, REPORT)
+    patch_slack_ok(monkeypatch)
+    long_title = "Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including exploited Outlook zero-day"
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", lambda text, config, date:
+                        make_frontmatter(date).replace("Critical RCE in WidgetServer", long_title))
+    monkeypatch.setattr(report.mdx_body, "render_body", lambda text: "## H\n\n- body")
+    calls = []
+
+    def clipped(*a, **k):
+        calls.append(1)
+        return '{"title": "Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including"}'
+
+    def must_not_publish(*a, **k):
+        raise AssertionError("invalid title reached publication")
+
+    monkeypatch.setattr(report.mdx, "synthesize", clipped)
+    monkeypatch.setattr(report.publish, "publish", must_not_publish)
+    assert report.run([], make_config(root=ROOT, mdx=MDX_CONFIG), conn) == 4
+    assert len(calls) == report.MDX_MAX_ATTEMPTS
+    assert "incomplete phrase" in store.latest_run(conn, "report")["mdx_error"]
+    rows, _ = store.select_report_rows(conn, 24)
+    assert rows == []  # Slack succeeded.
+
+
+def test_mdx_retries_empty_title_rewrite(monkeypatch):
+    date = "2026-11-12T20:01:00Z"
+    long_title = "Microsoft November 2026 Patch Tuesday fixes 1,094 flaws including exploited Outlook zero-day"
+    front = make_frontmatter(date).replace("Critical RCE in WidgetServer", long_title)
+    monkeypatch.setattr(report.mdx, "generate_frontmatter", lambda *a: front)
+    monkeypatch.setattr(report.mdx_body, "render_body", lambda text: "## H\n\n- body")
+    calls = []
+
+    def rewrite(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise report.mdx.EmptyResponseError("reasoning exhausted token budget")
+        return '{"title": "Microsoft patches exploited Outlook zero-day"}'
+
+    monkeypatch.setattr(report.mdx, "synthesize", rewrite)
+    content = report._build_mdx_content(REPORT, make_config(), date)
+    assert "Microsoft patches exploited Outlook zero-day" in content
+    assert len(calls) == 2
+
+
 def test_cve_only_digest_titles_mdx_from_top_cve(pipeline_env, monkeypatch):
     # The CVE-only failure mode: no story block, LLM emits a generic title, and
     # the worker must recover it from the top CVE so the site still publishes.

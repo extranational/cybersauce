@@ -10,7 +10,7 @@ FRONTMATTER RULES (a malformed file blocks the site deploy — follow exactly):
    3. Recency — it must be genuinely new in this run.
 
 2. Fields, in this order, and no others:
-   - `title`: the top story's headline, in double quotes, MAX 70 CHARACTERS — this limit is hard. Use the headline verbatim when it fits; if longer, rewrite it faithfully to fit (drop counts, subclauses, or vendor suffixes — no ellipsis, no truncation mid-word). Never a generic label like "CyberSauce Intel — <timestamp>", never a leading date or time.
+   - `title`: the top story's headline, in double quotes, MAX 70 CHARACTERS — this limit is hard. Use the headline verbatim when it fits; if longer, rewrite the WHOLE headline faithfully into a complete shorter headline (drop counts, subclauses, or vendor suffixes). Never just take the first 70 characters or words that fit. No ellipsis, dangling connector (such as "including" or "as"), or incomplete amount ("$5 million" must not become "$5"). Keep the main news and check the final character count and meaning. Never a generic label like "CyberSauce Intel — <timestamp>", never a leading date or time.
    - `excerpt`: a plain-text teaser for the whole digest, in double quotes, max 160 characters. No markdown, no links.
    - `date`: exactly "{date_iso}" — copy it verbatim, INCLUDING the double quotes.
    - `top_category`: the category of the top story's section, in double quotes, copied EXACTLY (source section header → category key):
