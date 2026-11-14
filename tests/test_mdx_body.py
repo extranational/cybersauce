@@ -1,4 +1,6 @@
 """Deterministic Slack-report -> MDX body conversion. Pure: no LLM, no git."""
+import pytest
+
 from cybersauce.pipeline import cve, mdx, mdx_body
 
 
@@ -185,3 +187,32 @@ def test_round_trip_body_passes_validate():
         "---"
     )
     mdx.validate(front + "\n\n" + body, date, report)  # must not raise
+
+
+# Regression: the assembly LLM can drop the tier emoji from a story headline
+# (seen in the 2026-11-13-2001 digest). The block must still render as a story
+# (linked headline + nested bullets), not as flat generic "- • ..." items.
+@pytest.mark.parametrize("emoji", ["", "🚨 ", "⚠️ ", "📌 ", "🚨️ "])
+def test_story_block_renders_as_story_with_or_without_tier_emoji(emoji):
+    block = (
+        f"{emoji}7 | *Headline here*\n"
+        "One-sentence TLDR.\n"
+        "• bullet one\n"
+        "• bullet two\n"
+        "📎 <https://news.example/x|Coverage: news.example> · 👁 via Feed A"
+    )
+    out = mdx_body.render_body("🚨 *ACTIVE EXPLOITATION*\n" + block)
+    assert "- [Headline here](https://news.example/x)" in out
+    assert "  - bullet one" in out
+    assert "  - bullet two" in out
+    assert "- •" not in out
+    assert "7 | **" not in out
+
+
+def test_emojiless_update_block_keeps_update_prefix():
+    block = (
+        "↑ UPDATE | 8 | *Follow-up story*\nTLDR.\n• b\n"
+        "📎 <https://news.example/x|Coverage: news.example> · 👁 via Feed A"
+    )
+    out = mdx_body.render_body("🚨 *ACTIVE EXPLOITATION*\n" + block)
+    assert "- UPDATE: [Follow-up story](https://news.example/x)" in out

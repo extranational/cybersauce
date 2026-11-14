@@ -69,9 +69,16 @@ def _is_generic_title(title: str) -> bool:
 
 # render.story_block()'s line1: "[↑ UPDATE | ]{emoji} {impact} | *{headline}*".
 # Impact is a plain int (render.tier_emoji), so parsing it back out is safe.
-# Tier emoji as an alternation, not a char class: ⚠️ is two code points
-# (U+26A0 U+FE0F), so a char class matches only U+26A0 and skips the line.
-_STORY_HEADLINE_RE = re.compile(r"^(?:↑ UPDATE \| )?(?:🔥|🚨|⚠️|📌) (\d+) \| \*(.+?)\*", re.M)
+# The tier emoji is OPTIONAL: the assembly LLM sits between render and the
+# posted report and has been seen dropping it (2026-11-13-2001 digest), which
+# must not demote a story block to flat generic items. "N | *" is the anchor.
+# The emoji is matched as a short run of non-space/digit/pipe/star characters
+# rather than an enumerated set, so a variation-selector variant (U+FE0F after
+# 🚨) or a tier emoji added later still parses; ⚠️ is two code points, so a
+# single-char class would not do.
+_STORY_HEADLINE_RE = re.compile(
+    r"^(?:↑ UPDATE \| )?(?:[^\s\d|*]{1,4} )?(\d+) \| \*(.+?)\*", re.M
+)
 
 
 def _unescape_mrkdwn(text: str) -> str:
@@ -420,6 +427,11 @@ def _check_body(body: str, source_report: str) -> list[str]:
         return ["body is empty"]
     violations = []
     for line in body.splitlines():
+        # Backstop for a story block that fell through render_body's generic
+        # branch: a top-level "- • bullet" or "- N | **headline**" item is the
+        # signature (flat list, literal bullet glyph, unlinked headline).
+        if re.match(r"^- (?:•|\d+ \| \*\*)", line):
+            violations.append(f"body has a degraded story block (flat bullet/headline): {line[:80]!r}")
         if re.match(r"^#\s", line):
             violations.append(f"body contains an h1 line (headings start at ##): {line!r}")
         if re.match(r"^(import|export)\s", line):

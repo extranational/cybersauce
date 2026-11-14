@@ -573,3 +573,18 @@ def test_generate_keeps_intact_primary_frontmatter(monkeypatch):
     config = make_config(mdx={"enabled": True, "model": "z-ai/glm-5.2"})
     mdx.generate_frontmatter("report", config, "2026-08-13")
     assert calls == ["z-ai/glm-5.2"]  # no needless second call
+
+
+def test_body_flat_bullet_bullet_rejected():
+    # Backstop: a story block that degraded to generic items ("- • ...") must
+    # never be published as a flat, unindented list.
+    assert "degraded" in errors_of(GOOD_MDX + "\n- • stray bullet\n")
+
+
+def test_body_flat_headline_rejected():
+    assert "degraded" in errors_of(GOOD_MDX + "\n- 7 | **Headline lost its emoji and link**\n")
+
+
+def test_best_report_headline_without_tier_emoji():
+    report = "🚨 *ACTIVE*\n7 | *Emojiless headline*\nTLDR\n"
+    assert mdx._best_report_headline(report) == "Emojiless headline"

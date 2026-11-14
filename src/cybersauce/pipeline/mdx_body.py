@@ -27,8 +27,11 @@ _SECTION_PARTS_RE = re.compile(r"^(.*?)\*([^*]+)\*\s*$")
 _ONE_LINER_RE = re.compile(r"^• \*(.+?)\* \(\d+\)(?: `[^`]+`)? — (.+)$")
 
 # --- story block -------------------------------------------------------------
-_TIER_EMOJI = r"(?:🔥|🚨|⚠️|📌)"  # alternation, not a char class (see plan)
-_STORY_HEADLINE_RE = re.compile(rf"^(↑ UPDATE \| )?{_TIER_EMOJI} \d+ \| \*(.+?)\*(.*)$")
+# The tier emoji is optional (see mdx._STORY_HEADLINE_RE): the assembly LLM
+# can drop it, and a story block must still render as a story, not flat items.
+_STORY_HEADLINE_RE = re.compile(
+    rf"^(↑ UPDATE \| )?(?:[^\s\d|*]{{1,4}} )?\d+ \| \*(.+?)\*(.*)$"
+)
 # Invariant: every well-formed story block ends with a trailing "👁 via" line
 # (render.story_block always appends one), so matching the bare 📄/📎/👁
 # prefix is sufficient to detect the block's links line. Blank lines inside a
