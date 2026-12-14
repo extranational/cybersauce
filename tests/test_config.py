@@ -315,3 +315,25 @@ def test_section_config_rejects_uncoercible_values():
 
     with pytest.raises(ValueError, match="cve_cvss_floor"):
         PublishingConfig.from_dict({"cve_cvss_floor": "not-a-number"})
+
+
+def test_shipped_config_needs_only_documented_keys():
+    """Every API key the shipped config.yaml relies on must be listed in
+    .env.example. A provider switched on without its key documented leaves a
+    fresh clone silently degraded: the search adapter returns no results when
+    its key is missing."""
+    import pathlib
+
+    import yaml
+
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    raw = yaml.safe_load((repo_root / "config.yaml").read_text(encoding="utf-8"))
+    documented = (repo_root / ".env.example").read_text(encoding="utf-8")
+    search = (raw.get("search") or {}).get("provider", "brave")
+    fetch = (raw.get("enrichment") or {}).get("fetch_provider", "native")
+    needed = {"brave": "BRAVE_SEARCH_API_KEY", "tinyfish": "TINYFISH_API_KEY"}
+    keys = {needed[search]}
+    if "tinyfish" in fetch:
+        keys.add("TINYFISH_API_KEY")
+    missing = sorted(k for k in keys if f"{k}=" not in documented)
+    assert not missing, f"config.yaml relies on undocumented keys: {missing}"
