@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<!-- Synthetic subreddit Atom feed written for this repository's tests. -->
+<category term="netsec" label="r/netsec"/>
+<updated>2026-07-10T05:43:51+00:00</updated>
+<id>/r/netsec/.rss</id>
+<link rel="self" href="https://www.reddit.com/r/netsec/.rss" type="application/atom+xml" />
+<link rel="alternate" href="https://www.reddit.com/r/netsec/" type="text/html" />
+<subtitle>Synthetic subreddit feed for fetcher tests</subtitle>
+<title>Synthetic netsec feed</title>
+<entry>
+  <author><name>/u/example_researcher</name><uri>https://www.reddit.com/user/example_researcher</uri></author>
+  <category term="netsec" label="r/netsec"/>
+  <content type="html">&lt;div class=&quot;md&quot;&gt;&lt;p&gt;Write-up on a server-side template injection in a popular CMS plugin, with a proof of concept and the vendor timeline.&lt;/p&gt;&lt;/div&gt; &lt;span&gt;&lt;a href=&quot;https://research.example/cms-plugin-ssti&quot;&gt;[link]&lt;/a&gt;&lt;/span&gt;</content>
+  <id>t3_example1</id>
+  <link href="https://www.reddit.com/r/netsec/comments/example1/cms_plugin_ssti_writeup/" />
+  <updated>2026-07-10T04:12:00+00:00</updated>
+  <published>2026-07-10T04:12:00+00:00</published>
+  <title>Server-side template injection in a popular CMS plugin</title>
+</entry>
+<entry>
+  <author><name>/u/example_defender</name><uri>https://www.reddit.com/user/example_defender</uri></author>
+  <category term="netsec" label="r/netsec"/>
+  <content type="html">&lt;div class=&quot;md&quot;&gt;&lt;p&gt;Detection notes for hypervisor datastore encryption, including the log events that fired first.&lt;/p&gt;&lt;/div&gt; &lt;span&gt;&lt;a href=&quot;https://blog.example/hypervisor-detections&quot;&gt;[link]&lt;/a&gt;&lt;/span&gt;</content>
+  <id>t3_example2</id>
+  <link href="https://www.reddit.com/r/netsec/comments/example2/detecting_hypervisor_ransomware/" />
+  <updated>2026-07-09T22:30:00+00:00</updated>
+  <published>2026-07-09T22:30:00+00:00</published>
+  <title>Detecting hypervisor datastore encryption early</title>
+</entry>
+</feed>

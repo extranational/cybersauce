@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:webfeeds="http://webfeeds.org/rss/1.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <!-- Synthetic Mastodon account feed written for this repository's tests. -->
+  <channel>
+    <title>Analyst</title>
+    <description>Public posts from @analyst@infosec.example</description>
+    <link>https://infosec.example/@analyst</link>
+    <lastBuildDate>Thu, 09 Jul 2026 19:20:04 +0000</lastBuildDate>
+    <generator>Mastodon v4.7.0</generator>
+    <item>
+      <guid isPermaLink="true">https://infosec.example/@analyst/116000000000000001</guid>
+      <link>https://infosec.example/@analyst/116000000000000001</link>
+      <pubDate>Thu, 09 Jul 2026 18:02:00 +0000</pubDate>
+      <description>&lt;p&gt;New write-up: the VPN appliance bug was exploited for a week before the fix. Patch, then rotate stored credentials. &lt;a href="https://news.example/2026/07/vpn-appliance-flaw-exploited/" rel="nofollow noopener" target="_blank"&gt;news.example/2026/07/vpn-appliance-flaw-exploited/&lt;/a&gt;&lt;/p&gt;</description>
+    </item>
+    <item>
+      <guid isPermaLink="true">https://infosec.example/@analyst/116000000000000002</guid>
+      <link>https://infosec.example/@analyst/116000000000000002</link>
+      <pubDate>Wed, 08 Jul 2026 21:15:30 +0000</pubDate>
+      <description>&lt;p&gt;Reminder that hypervisor-level ransomware means your guest backups are not enough. Keep offline copies of the datastores.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <guid isPermaLink="true">https://infosec.example/@analyst/116000000000000003</guid>
+      <link>https://infosec.example/@analyst/116000000000000003</link>
+      <pubDate>Tue, 07 Jul 2026 08:40:12 +0000</pubDate>
+      <description>&lt;p&gt;Calendar-invite phishing is back. If a meeting link asks you to sign in again, close it and report it.&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

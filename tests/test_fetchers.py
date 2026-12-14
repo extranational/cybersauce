@@ -40,11 +40,11 @@ def test_registry_has_all_types():
 
 async def test_rss_parses_real_feed():
     requests: list = []
-    src = Source(name="Krebs", type="rss", url="https://krebsonsecurity.com/feed/")
-    async with make_client(serve_fixture("krebs.rss.xml", requests)) as client:
+    src = Source(name="Example News", type="rss", url="https://news.example/feed/")
+    async with make_client(serve_fixture("feed.rss.xml", requests)) as client:
         items = await FETCHERS["rss"](src, make_config(), client)
     assert items and len(items) <= rss.MAX_ENTRIES
-    assert all(i.source == "Krebs" for i in items)
+    assert all(i.source == "Example News" for i in items)
     assert all(i.title and i.link.startswith("http") for i in items)
     assert all(i.published is None or i.published.tzinfo == timezone.utc for i in items)
     assert all(len(i.summary) <= rss.SUMMARY_CHARS for i in items)
@@ -69,14 +69,14 @@ async def test_rss_http_error_raises():
 async def test_mastodon_derives_rss_url():
     requests: list = []
     src = Source(
-        name="@briankrebs@infosec.exchange",
+        name="@analyst@infosec.example",
         type="mastodon",
-        url="https://infosec.exchange/@briankrebs",
+        url="https://infosec.example/@analyst",
     )
-    async with make_client(serve_fixture("mastodon_briankrebs.rss.xml", requests)) as client:
+    async with make_client(serve_fixture("mastodon_handle.rss.xml", requests)) as client:
         items = await FETCHERS["mastodon"](src, make_config(), client)
-    assert str(requests[0].url) == "https://infosec.exchange/@briankrebs.rss"
-    assert items and items[0].source == "@briankrebs@infosec.exchange"
+    assert str(requests[0].url) == "https://infosec.example/@analyst.rss"
+    assert items and items[0].source == "@analyst@infosec.example"
 
 
 async def test_reddit_derives_rss_url(monkeypatch):
@@ -108,7 +108,7 @@ async def test_reddit_retries_once_on_429(monkeypatch):
 
 
 async def test_nitter_rotates_instances():
-    body = (FIXTURES / "krebs.rss.xml").read_bytes()
+    body = (FIXTURES / "feed.rss.xml").read_bytes()
     requests: list = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -412,7 +412,7 @@ async def test_wordpress_unexpected_payload_raises():
 
 
 async def test_fetch_all_collects_errors_and_skips():
-    body = (FIXTURES / "krebs.rss.xml").read_bytes()
+    body = (FIXTURES / "feed.rss.xml").read_bytes()
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "bad.example":
@@ -435,7 +435,7 @@ async def test_fetch_all_serializes_same_host():
     """Two sources on one host must never overlap in flight."""
     import asyncio
 
-    body = (FIXTURES / "krebs.rss.xml").read_bytes()
+    body = (FIXTURES / "feed.rss.xml").read_bytes()
     in_flight = {"shared.example": 0}
     max_seen = {"shared.example": 0}
 

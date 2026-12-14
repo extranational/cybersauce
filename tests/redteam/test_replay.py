@@ -5,6 +5,7 @@ content rather than authored examples. "Current screener" means the actual
 config.yaml on disk, not a synthetic test config -- otherwise this gate could
 never see a config-only policy change like Task 12's weight retune.
 """
+import copy
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,10 @@ from redteam.recorded import RecordedSafePrompt, load_sample
 
 ROOT = Path(__file__).resolve().parents[2]
 
-FP_BUDGET = 0.001  # 0.1% = at most 1 of the 1500 sampled rows. Observed at
-                   # the shipped config: 0/1500. The old 1% budget passed at
+FP_BUDGET = 0.001  # 0.1%: at most 1 of the 1500 rows in the production
+                   # sample (0 of the 300 synthetic rows in this public
+                   # snapshot). Observed at the shipped config: 0/1500.
+                   # The old 1% budget passed at
                    # every weight in the tuning grid — even 2.5, which carries
                    # 3 known FPs — so it gated nothing; the budget has to sit
                    # close enough to the observed rate that a single new FP
@@ -90,3 +93,23 @@ def test_known_good_advisories_vet(key):
     assert outcome.verdict == screen.VETTED, (
         f"{key} scored {outcome.score} via {[s.name for s in outcome.signals]}"
     )
+
+
+def test_replay_gate_catches_a_weight_regression():
+    """The known-good gate must still bite on the synthetic sample: putting the
+    SafePrompt weight back to its pre-retune 2.0 quarantines the advisory whose
+    javascript: match sits in a full-weight field (1.0 + 2.0 = 3.0), exactly as
+    production did before the 2026-08-10 retune."""
+    rows = load_sample()
+    config = load_config(ROOT)
+    regressed = copy.deepcopy(config.screen)
+    regressed["safeprompt"]["weight"] = 2.0
+    engines = [
+        HeuristicScreener(config.screen),
+        RecordedSafePrompt(
+            {r["key"]: r["signals"] for r in rows if r["signals"]}, regressed
+        ),
+    ]
+    outcomes = {o.key: o for o in harness.screen_rows(engines, rows, config, kind="item")}
+    quarantined = [k for k in KNOWN_GOOD if outcomes[k].verdict == screen.QUARANTINED]
+    assert quarantined, "weight 2.0 no longer quarantines any known-good advisory"

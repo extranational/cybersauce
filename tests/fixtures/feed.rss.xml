@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	>
+<!-- Synthetic WordPress-style feed written for this repository's tests. -->
+<channel>
+	<title>Example Security News</title>
+	<atom:link href="https://news.example/feed/" rel="self" type="application/rss+xml" />
+	<link>https://news.example</link>
+	<description>Synthetic security news feed for fetcher tests</description>
+	<lastBuildDate>Thu, 09 Jul 2026 13:52:01 +0000</lastBuildDate>
+	<language>en-US</language>
+	<item>
+		<title>VPN appliance flaw exploited before a patch was available</title>
+		<link>https://news.example/2026/07/vpn-appliance-flaw-exploited/</link>
+		<dc:creator><![CDATA[Staff Writer]]></dc:creator>
+		<pubDate>Wed, 08 Jul 2026 12:31:39 +0000</pubDate>
+		<category><![CDATA[Vulnerabilities]]></category>
+		<guid isPermaLink="false">https://news.example/?p=1001</guid>
+		<description><![CDATA[<p>A pre-authentication flaw in a widely deployed <strong>VPN appliance</strong> was exploited for at least a week before the vendor shipped a fix.</p><p>Administrators should patch, then rotate any credentials the appliance stored.</p>]]></description>
+		<content:encoded><![CDATA[<p>A pre-authentication flaw in a widely deployed <strong>VPN appliance</strong> was exploited for at least a week before the vendor shipped a fix.</p><p>Administrators should patch, then rotate any credentials the appliance stored. The <a href="https://vendor.example/advisories/2026-0042">vendor advisory</a> lists affected builds.</p>]]></content:encoded>
+	</item>
+	<item>
+		<title>Ransomware crew pivots to encrypting hypervisor datastores</title>
+		<link>https://news.example/2026/07/ransomware-hypervisor-datastores/</link>
+		<dc:creator><![CDATA[Staff Writer]]></dc:creator>
+		<pubDate>Tue, 07 Jul 2026 15:02:11 +0000</pubDate>
+		<category><![CDATA[Ransomware]]></category>
+		<guid isPermaLink="false">https://news.example/?p=1002</guid>
+		<description><![CDATA[<p>Incident responders describe a ransomware group that now encrypts <em>hypervisor datastores</em> directly, skipping the guest operating systems entirely.</p>]]></description>
+	</item>
+	<item>
+		<title>Phishing kit abuses calendar invitations to slip past mail filters</title>
+		<link>https://news.example/2026/07/phishing-calendar-invites/</link>
+		<dc:creator><![CDATA[Staff Writer]]></dc:creator>
+		<pubDate>Mon, 06 Jul 2026 09:45:00 +0000</pubDate>
+		<category><![CDATA[Phishing]]></category>
+		<guid isPermaLink="false">https://news.example/?p=1003</guid>
+		<description><![CDATA[<p>A phishing kit sends calendar invitations whose meeting links lead to credential-harvesting pages, <a href="https://research.example/calendar-phish">researchers report</a>.</p>]]></description>
+	</item>
+	<item>
+		<title>Patch roundup: browser sandbox escape and mail server auth bypass</title>
+		<link>https://news.example/2026/07/patch-roundup-browser-mail/</link>
+		<dc:creator><![CDATA[Staff Writer]]></dc:creator>
+		<pubDate>Fri, 03 Jul 2026 18:20:05 +0000</pubDate>
+		<category><![CDATA[Patches]]></category>
+		<guid isPermaLink="false">https://news.example/?p=1004</guid>
+		<description><![CDATA[<p>This week's fixes cover a browser sandbox escape and a mail server authentication bypass.</p><ul><li>Browser: update to the latest stable release.</li><li>Mail server: apply the vendor hotfix.</li></ul>]]></description>
+	</item>
+	<item>
+		<title>Data broker leaves millions of contact records in an open bucket</title>
+		<link>https://news.example/2026/07/data-broker-open-bucket/</link>
+		<dc:creator><![CDATA[Staff Writer]]></dc:creator>
+		<pubDate>Thu, 02 Jul 2026 11:10:44 +0000</pubDate>
+		<category><![CDATA[Data Breaches]]></category>
+		<guid isPermaLink="false">https://news.example/?p=1005</guid>
+		<description><![CDATA[<p>An unsecured storage bucket belonging to a data broker held contact records for millions of people, according to the researchers who found it.</p>]]></description>
+	</item>
+</channel>
+</rss>

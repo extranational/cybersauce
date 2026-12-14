@@ -80,10 +80,10 @@ def test_recorded_signal_fidelity():
     any test's pass/fail through the screening path."""
     rows = load_sample()
     signal_rows = [row for row in rows if row["signals"]]
-    assert len(signal_rows) >= 500, (
+    assert len(signal_rows) >= 100, (
         f"only {len(signal_rows)} rows carry recorded SafePrompt signals; "
-        "expected several hundred (production observed 801) -- possible "
-        "regression in the extraction script's verdict query"
+        "the synthetic sample records 120 (production observed 801) -- the "
+        "fixture lost rows"
     )
     for row in signal_rows:
         for sig in row["signals"]:
