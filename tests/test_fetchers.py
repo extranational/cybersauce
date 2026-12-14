@@ -321,9 +321,9 @@ async def test_infratrust_unexpected_payload_raises():
 
 def _wordpress_source() -> Source:
     return Source(
-        name="Cyber Security News",
+        name="Example News",
         type="wordpress",
-        url="https://cybersecuritynews.com",
+        url="https://news.example",
     )
 
 
@@ -332,7 +332,7 @@ async def test_wordpress_queries_the_rest_endpoint():
     async with make_client(serve_fixture("wordpress_posts.json", requests)) as client:
         await FETCHERS["wordpress"](_wordpress_source(), make_config(lookback_hours=6), client)
     url = requests[0].url
-    assert url.host == "cybersecuritynews.com" and url.path == wordpress.REST_PATH
+    assert url.host == "news.example" and url.path == wordpress.REST_PATH
     params = dict(url.params)
     assert params["orderby"] == "date" and params["order"] == "desc"
     assert params["per_page"] == str(wordpress.MAX_ENTRIES)
@@ -357,13 +357,13 @@ async def test_wordpress_widens_the_server_filter_for_site_timezone():
 async def test_wordpress_maps_post_fields():
     async with make_client(serve_fixture("wordpress_posts.json")) as client:
         items = await FETCHERS["wordpress"](_wordpress_source(), make_config(), client)
-    gitlab = next(i for i in items if i.title.startswith("GitLab"))
-    assert gitlab.source == "Cyber Security News"
-    assert gitlab.link == "https://cybersecuritynews.com/gitlab-vulnerabilities-enable-code-execution/"
-    assert gitlab.published == datetime(2026, 7, 25, 17, 20, 48, tzinfo=timezone.utc)
-    assert gitlab.summary.startswith("A newly disclosed exploit chain in GitLab")
-    assert "<" not in gitlab.summary  # HTML stripped
-    assert gitlab.raw_html.startswith("<p>")  # markup kept for the screen
+    build = next(i for i in items if i.title.startswith("Build Server"))
+    assert build.source == "Example News"
+    assert build.link == "https://news.example/build-server-exploit-chain/"
+    assert build.published == datetime(2026, 7, 25, 17, 20, 48, tzinfo=timezone.utc)
+    assert build.summary.startswith("A newly disclosed exploit chain in a self-hosted build server")
+    assert "<" not in build.summary  # HTML stripped
+    assert build.raw_html.startswith("<p>")  # markup kept for the screen
     assert all(len(i.summary) <= wordpress.SUMMARY_CHARS for i in items)
 
 

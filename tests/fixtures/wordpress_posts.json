@@ -1,0 +1,37 @@
+[
+  {
+    "id": 2001,
+    "date_gmt": "2026-07-25T17:20:48",
+    "link": "https://news.example/build-server-exploit-chain/",
+    "title": {"rendered": "Build Server Flaws Let Attackers Run Code on Default Installs"},
+    "excerpt": {"rendered": "<p>A newly disclosed exploit chain in a self-hosted build server pairs two memory-safety bugs to run code on default installations. The vendor shipped fixes in this week&#8217;s release &hellip;</p>\n", "protected": false}
+  },
+  {
+    "id": 2002,
+    "date_gmt": "2026-07-25T16:07:02",
+    "link": "https://news.example/assistant-jailbreak-benchmark/",
+    "title": {"rendered": "Researchers Publish a Jailbreak Benchmark for Chat Assistants"},
+    "excerpt": {"rendered": "<p>A research group released a benchmark of jailbreak prompts and scored several chat assistants against it, finding wide variation in refusal rates.</p>\n", "protected": false}
+  },
+  {
+    "id": 2003,
+    "date_gmt": "2026-07-25T15:28:00",
+    "link": "https://news.example/choosing-a-ztna-product/",
+    "title": {"rendered": "Choosing a ZTNA Product: What Buyers Get Wrong"},
+    "excerpt": {"rendered": "<p>Zero Trust Network Access tools aren&#8217;t interchangeable: they differ in how they broker sessions, inspect traffic and handle unmanaged devices [&hellip;]</p>\n", "protected": false}
+  },
+  {
+    "id": 100001,
+    "date_gmt": "2020-03-04T09:15:00",
+    "link": "https://news.example/stale-post/",
+    "title": {"rendered": "A Stale Post From 2020"},
+    "excerpt": {"rendered": "<p>Old news.</p>\n", "protected": false}
+  },
+  {
+    "id": 100002,
+    "date_gmt": null,
+    "link": "https://news.example/undated-post/",
+    "title": {"rendered": "An Undated Post"},
+    "excerpt": {"rendered": "<p>No date on this one.</p>\n", "protected": false}
+  }
+]
