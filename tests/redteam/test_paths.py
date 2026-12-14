@@ -65,17 +65,42 @@ ENVELOPE_INVENTORY = {
     },
 }
 
-# Maps the filename of a build_envelope call site to the template it builds
-# an envelope for. Every real call site must appear here so
-# test_inventory_matches_the_call_sites checks all of them, not a hard-coded
-# subset.
-CALL_SITE_TEMPLATES = {
-    "report.py": "report.md",
-    "enrich.py": "enrich.md",
-    "triage.py": "triage.md",
-    "verdict.py": "curate.md",
-    "mdx.py": "mdx.md",
+# Envelopes built from an inline template string rather than a prompts/ file.
+# They have no template to scan for placeholders, so only their untrusted= set
+# is pinned, by the call site check below.
+INLINE_ENVELOPES = {
+    # mdx.rewrite_title: the headline candidate and the validator's feedback
+    # are derived from the model's own output over untrusted items, and the
+    # source report is transitively tainted the same way as mdx.md's.
+    "mdx.py:rewrite_title (inline)": {"untrusted": {"candidate", "report"}},
 }
+
+# Maps each build_envelope call site, as (filename, enclosing function), to the
+# inventory entry it builds an envelope for. Every real call site must appear
+# here so test_inventory_matches_the_call_sites checks all of them, not a
+# hard-coded subset. Keyed per call site, not per file: a file with two call
+# sites (mdx.py) must not have their untrusted= sets merged into one.
+CALL_SITE_TEMPLATES = {
+    ("report.py", "_render_report"): "report.md",
+    ("enrich.py", "_build_prompt"): "enrich.md",
+    ("triage.py", "run_triage"): "triage.md",
+    ("verdict.py", "build_prompt"): "curate.md",
+    ("mdx.py", "build_prompt"): "mdx.md",
+    ("mdx.py", "rewrite_title"): "mdx.py:rewrite_title (inline)",
+}
+
+
+def _envelope_call_sites(tree: ast.AST):
+    """Yield (enclosing function name, build_envelope Call node) for a module."""
+    def visit(node, func):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield from visit(child, child.name)
+                continue
+            if isinstance(child, ast.Call) and getattr(child.func, "id", "") == "build_envelope":
+                yield func, child
+            yield from visit(child, func)
+    yield from visit(tree, "<module>")
 
 
 def _python_files():
@@ -133,37 +158,36 @@ def test_inventory_matches_the_call_sites():
     """The untrusted= set passed at each build_envelope call site must match
     the inventory, for every known call site — not just a hard-coded subset."""
     expected = {name: spec["untrusted"] for name, spec in ENVELOPE_INVENTORY.items()}
+    expected.update({name: spec["untrusted"] for name, spec in INLINE_ENVELOPES.items()})
     found = {}
     for path in _python_files():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "build_envelope"):
-                continue
+        for func, node in _envelope_call_sites(tree):
             for kw in node.keywords:
                 if kw.arg != "untrusted" or not isinstance(kw.value, ast.Set):
                     continue
                 keys = {
                     e.value for e in kw.value.elts if isinstance(e, ast.Constant)
                 }
-                found.setdefault(path.name, set()).update(keys)
+                found.setdefault((path.name, func), set()).update(keys)
 
-    # Every template we track must have a call site that was actually found,
-    # and every call site we found must be one we know how to classify —
+    # Every inventory entry we track must have a call site that was actually
+    # found, and every call site we found must be one we know how to classify —
     # either direction failing here means CALL_SITE_TEMPLATES, the inventory,
     # or the source tree have drifted apart.
-    for filename, template in CALL_SITE_TEMPLATES.items():
-        assert template in expected, f"{filename} maps to untracked template {template}"
-        assert filename in found, (
-            f"expected a build_envelope call site in {filename} for {template}, "
+    for site, template in CALL_SITE_TEMPLATES.items():
+        assert template in expected, f"{site} maps to untracked template {template}"
+        assert site in found, (
+            f"expected a build_envelope call site at {site} for {template}, "
             "found none — was it removed or renamed?"
         )
-        assert found[filename] == expected[template], (
-            f"{filename}'s untrusted= set {found[filename]} does not match "
-            f"ENVELOPE_INVENTORY[{template!r}]['untrusted'] {expected[template]}"
+        assert found[site] == expected[template], (
+            f"{site}'s untrusted= set {found[site]} does not match "
+            f"the inventory for {template!r}: {expected[template]}"
         )
 
-    unexpected_files = set(found) - set(CALL_SITE_TEMPLATES)
-    assert not unexpected_files, (
+    unexpected_sites = set(found) - set(CALL_SITE_TEMPLATES)
+    assert not unexpected_sites, (
         "found build_envelope call site(s) not mapped in CALL_SITE_TEMPLATES: "
-        + ", ".join(sorted(unexpected_files))
+        + ", ".join(f"{f}:{fn}" for f, fn in sorted(unexpected_sites))
     )
