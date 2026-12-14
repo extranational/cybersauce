@@ -1,8 +1,37 @@
 # CyberSauce
 
-Self-tuning cybersecurity intel engine. Fetches ~80 sources (RSS, Mastodon, Reddit, X-via-Nitter, Tenable Connect, InfraTrust), synthesizes an hourly Slack digest with an LLM (OpenRouter), discovers candidate sources from article links and inbox drops, curates them with per-candidate LLM verdicts — and never enables a source without a human confirming. Run-once-and-exit subcommands, designed to be cron-driven.
+[![tests](https://github.com/extranational/cybersauce/actions/workflows/tests.yml/badge.svg)](https://github.com/extranational/cybersauce/actions/workflows/tests.yml)
 
-Ported from a Manus agent pipeline; the original export lives in `reference/manus-export/` for archaeology only.
+A cybersecurity news intelligence pipeline. It pulls ~80 sources (RSS, Mastodon, Reddit, X via Nitter, Tenable Connect, InfraTrust, WordPress, the CISA KEV catalog), screens every fetched item for prompt-injection content before any model sees it, triages and clusters stories with a cheap LLM pass, enriches the ones worth publishing by tracing each back to its original source, and posts a digest to Slack and to a static site as MDX. It also finds new sources on its own (from article links, web-search hits and inbox drops), has an LLM judge them against the existing corpus, and never adds one without a human approving it. Every subcommand runs once and exits, so a scheduler drives it.
+
+> **Snapshot.** This repository is a frozen public copy of a private system that runs in production. It is not maintained, and it is published for reading: no licence to reuse the code is granted. Company-specific names, infrastructure and captured feed content were removed or replaced throughout the history; the test fixtures are synthetic.
+
+## Engineering highlights
+
+- **One door from untrusted to trusted.** Everything fetched lands as `raw`. Only the screen ([`src/cybersauce/screen/`](src/cybersauce/screen/)) can move a row to `vetted` or `quarantined`, and a structural test ([`tests/test_screen.py`](tests/test_screen.py), [`tests/redteam/test_paths.py`](tests/redteam/test_paths.py)) fails the build if any other module calls the promote functions. Design: [`docs/archive/2026-07-13-architecture-redesign.md`](docs/archive/2026-07-13-architecture-redesign.md).
+- **Content segregation on every LLM call.** [`segregation.py`](src/cybersauce/segregation.py) puts trusted instructions in the system message and untrusted text between per-session random delimiters; `synthesize()` refuses a plain string, and a source-tree test pins the trust classification of every prompt placeholder at every call site.
+- **A red-team harness with measured numbers.** [`tests/redteam/`](tests/redteam/) runs attack seeds through mutation transforms (encodings, homoglyphs, splitting) to measure recall per attack family, replays recorded production verdicts as a false-positive gate, and [`scripts/tuning_grid.py`](scripts/tuning_grid.py) sweeps threshold × weight so screen tuning is decided by evidence. Design: [`docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md`](docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md).
+- **Source-first enrichment with provenance.** For each story, [`sourcing.py`](src/cybersauce/pipeline/sourcing.py) finds the outlet's own citations, keeps only off-host links in attribution-shaped sentences or syndication footers, and ranks candidates by whether an organisation named on the page owns the URL's domain. [`scripts/source_funnel.py`](scripts/source_funnel.py) measures each gate, and [`tests/test_source_baseline.py`](tests/test_source_baseline.py) holds the floors. Design: [`docs/superpowers/specs/2026-08-31-source-provenance-design.md`](docs/superpowers/specs/2026-08-31-source-provenance-design.md).
+- **Cross-run story memory.** [`stories.py`](src/cybersauce/pipeline/stories.py) fingerprints published stories so later re-coverage is suppressed, CVE ids settle matches that headline similarity can't, and a genuine development is republished once as an update.
+- **CVE and KEV enrichment.** [`cve.py`](src/cybersauce/pipeline/cve.py) scores CVEs from NVD, falls back to the CVE.org record for the affected product, applies a CVSS floor and holds unscored CVEs rather than dropping them. Design: [`docs/superpowers/specs/2026-08-04-cve-cvss-floor-design.md`](docs/superpowers/specs/2026-08-04-cve-cvss-floor-design.md).
+- **Human-gated source discovery.** [`discovery/`](src/cybersauce/discovery/) proposes candidates, [`curation/`](src/cybersauce/curation/) scores them on overlap, novelty, scoop rate and cadence against the corpus and asks a model for a verdict, and only `cybersauce candidates approve` adds a source.
+
+## How it was built
+
+It started as a port of an earlier agent-hosted prototype, and grew from there in small, test-first steps: more than 220 commits between July and November 2026, and 1,034 tests that run offline in about half a minute.
+
+Most work followed the same loop: a written design (`docs/superpowers/specs/`), a step-by-step implementation plan (`docs/superpowers/plans/`), then test-driven implementation with an AI pair programmer, Claude, which is credited in the commits it co-wrote (`Co-Authored-By: Claude`). Several specs record a measurement before the change and the number that proved it afterwards. [`docs/README.md`](docs/README.md) is a reading guide to those documents.
+
+## Run it locally
+
+```
+uv sync
+cp .env.example .env          # OPENROUTER_API_KEY and SLACK_BOT_TOKEN for a real run
+uv run cybersauce run --dry-run   # fetch, screen, triage and print the digest; posts nothing
+uv run pytest                     # the full suite; no network, no secrets
+```
+
+The shipped `config.yaml` uses placeholders for the Slack channel and leaves site publishing off.
 
 ## Architecture
 
@@ -54,7 +83,7 @@ cp .env.example .env    # then fill in the two secrets
 ## Usage
 
 ```
-uv run cybersauce run                     # fetch → screen → report → post (6h lookback)
+uv run cybersauce run                     # fetch → screen → report → post (7h lookback)
 uv run cybersauce run --lookback-hours 36 # one-run override for a daily weekend run
 uv run cybersauce run --dry-run           # prints the report; posts/marks nothing
 uv run cybersauce fetch                   # ingest only: per-source health table
