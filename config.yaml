@@ -1,6 +1,6 @@
 # CyberSauce runtime configuration. Secrets live in .env, not here.
 
-# Slack channel to post digests to (#digests on example.slack.com)
+# Slack channel ID to post digests to. Placeholder: set your own channel ID.
 slack_channel: "C0123456789"
 
 # LLM via OpenRouter (any OpenRouter model id works here)
@@ -71,9 +71,9 @@ curation:
 # MDX digest which is validated, committed, and pushed to site main.
 # Omit this block or set enabled: false to disable.
 mdx:
-  enabled: true
+  enabled: false          # set true once site_repo points at a real site checkout
   site_repo: ../site      # site checkout, relative to this repo's root
-  branch: main           # staging while validating local takeover; use main for production
+  branch: main           # branch the digest commits are pushed to
   model: z-ai/glm-5.2       # optional override for the MDX call
   # content_dir: content/digests  # target dir in the site repo; the commit
                                      # scope is derived from its last segment
@@ -85,7 +85,7 @@ mdx:
   # Credentials come from ~/.hermes/.env (the publisher only loads this repo's
   # .env, so host-wide secrets are resolved via that fallback).
   verify:
-    enabled: true
+    enabled: false         # needs the Pages credentials named below
     project: site-project          # Pages project name — NOT the repo name (site)
     site_base_url: https://example.com
     token_env: CF_PAGES_API_TOKEN
