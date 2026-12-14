@@ -1,7 +1,9 @@
-"""Replay real production items through the current screener.
+"""Replay a recorded item sample through the current screener.
 
-This is the false-positive regression gate, and the only layer using real feed
-content rather than authored examples. "Current screener" means the actual
+This is the false-positive regression gate. In production it replays real feed
+items with the SafePrompt verdicts recorded against them; in this public
+snapshot the sample is synthetic (scripts/make_synthetic_fixtures.py), built to
+reproduce the same signal patterns. "Current screener" means the actual
 config.yaml on disk, not a synthetic test config -- otherwise this gate could
 never see a config-only policy change like Task 12's weight retune.
 """

@@ -10,7 +10,7 @@ A cybersecurity news intelligence pipeline. It pulls ~80 sources (RSS, Mastodon,
 
 - **One door from untrusted to trusted.** Everything fetched lands as `raw`. Only the screen ([`src/cybersauce/screen/`](src/cybersauce/screen/)) can move a row to `vetted` or `quarantined`, and a structural test ([`tests/test_screen.py`](tests/test_screen.py), [`tests/redteam/test_paths.py`](tests/redteam/test_paths.py)) fails the build if any other module calls the promote functions. Design: [`docs/archive/2026-07-13-architecture-redesign.md`](docs/archive/2026-07-13-architecture-redesign.md).
 - **Content segregation on every LLM call.** [`segregation.py`](src/cybersauce/segregation.py) puts trusted instructions in the system message and untrusted text between per-session random delimiters; `synthesize()` refuses a plain string, and a source-tree test pins the trust classification of every prompt placeholder at every call site.
-- **A red-team harness with measured numbers.** [`tests/redteam/`](tests/redteam/) runs attack seeds through mutation transforms (encodings, homoglyphs, splitting) to measure recall per attack family, replays recorded production verdicts as a false-positive gate, and [`scripts/tuning_grid.py`](scripts/tuning_grid.py) sweeps threshold × weight so screen tuning is decided by evidence. Design: [`docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md`](docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md).
+- **A red-team harness with measured numbers.** [`tests/redteam/`](tests/redteam/) runs attack seeds through mutation transforms (encodings, homoglyphs, splitting) to measure recall per attack family, replays a sample of recorded screening verdicts as a false-positive gate (synthetic in this snapshot), and [`scripts/tuning_grid.py`](scripts/tuning_grid.py) sweeps threshold × weight so screen tuning is decided by evidence. Design: [`docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md`](docs/superpowers/specs/2026-08-10-injection-defense-testing-design.md).
 - **Source-first enrichment with provenance.** For each story, [`sourcing.py`](src/cybersauce/pipeline/sourcing.py) finds the outlet's own citations, keeps only off-host links in attribution-shaped sentences or syndication footers, and ranks candidates by whether an organisation named on the page owns the URL's domain. [`scripts/source_funnel.py`](scripts/source_funnel.py) measures each gate, and [`tests/test_source_baseline.py`](tests/test_source_baseline.py) holds the floors. Design: [`docs/superpowers/specs/2026-08-31-source-provenance-design.md`](docs/superpowers/specs/2026-08-31-source-provenance-design.md).
 - **Cross-run story memory.** [`stories.py`](src/cybersauce/pipeline/stories.py) fingerprints published stories so later re-coverage is suppressed, CVE ids settle matches that headline similarity can't, and a genuine development is republished once as an update.
 - **CVE and KEV enrichment.** [`cve.py`](src/cybersauce/pipeline/cve.py) scores CVEs from NVD, falls back to the CVE.org record for the affected product, applies a CVSS floor and holds unscored CVEs rather than dropping them. Design: [`docs/superpowers/specs/2026-08-04-cve-cvss-floor-design.md`](docs/superpowers/specs/2026-08-04-cve-cvss-floor-design.md).
@@ -26,7 +26,7 @@ Most work followed the same loop: a written design (`docs/superpowers/specs/`), 
 
 ```
 uv sync
-cp .env.example .env          # OPENROUTER_API_KEY and SLACK_BOT_TOKEN for a real run
+cp .env.example .env          # OPENROUTER_API_KEY (needed even for --dry-run); SLACK_BOT_TOKEN to post
 uv run cybersauce run --dry-run   # fetch, screen, triage and print the digest; posts nothing
 uv run pytest                     # the full suite; no network, no secrets
 ```
@@ -50,7 +50,7 @@ Ingest / screen / consume, with a hard trust boundary in the middle:
 
 ### Publishing policy (v0.3)
 
-Every cron `run` (every 2-3h) triages pending items with one cheap LLM call (impact 0-10, story clustering, CVE extraction, kind classification). Breaking stories (impact ≥ 7) post on any run; mid-tier items (4-6) accumulate and post once daily in a roundup at/after 16:00 local; items below 4 are discarded as `low_impact` and never post. Re-coverage of a story published in the last 7 days is suppressed via story-fingerprint memory (material developments post as `↑ UPDATE`). Roundup digests include a deterministic CVE/KEV section (NVD CVSS scores, KEV markers, vendor rollups at high volume). Each publishable story is enriched via Brave web search plus citation-following page fetches — paywalled domains (`paywalled_domains` in `config.yaml`) are never linked or fetched — and summarized in a standardized block; without a `BRAVE_SEARCH_API_KEY` enrichment degrades to in-corpus links.
+Every cron `run` (every 2-3h) triages pending items with one cheap LLM call (impact 0-10, story clustering, CVE extraction, kind classification) and posts the full digest: stories at or above `publish_threshold` (7) as full story blocks, mid-tier items (4-6) as one-liners, and a deterministic CVEs & KEV section (NVD CVSS scores with a 6.0 floor, KEV markers, vendor rollups at high volume; unscored CVEs are held, not dropped). Items below `discard_threshold` (4) are recorded as `low_impact` and never post. Re-coverage of a story already published within `stories_retention_days` (45) is suppressed via story-fingerprint memory; a material development may republish once as `↑ UPDATE`, no sooner than a week later. Each publishable story is enriched by web search (Brave by default, or TinySearch) plus citation-following page fetches — paywalled domains (`paywalled_domains` in `config.yaml`) are never linked or fetched — and summarized in a standardized block; with no search key, enrichment degrades to in-corpus links.
 
 All untrusted input — fetched items, discovery observations, inbox drops, candidate history — lands with `status='raw'` and passes through the security screen (`src/cybersauce/screen/`) before any consumer sees it. The screen is the *only* code path that can move rows to `vetted` or `quarantined` (enforced by a write-barrier test). Design docs: `docs/archive/2026-07-13-architecture-redesign.md`, `docs/archive/content-borne-attack-screening-2026-07-13.md`, `docs/archive/content-segregation-implementation-guide.md`.
 
@@ -79,6 +79,7 @@ cp .env.example .env    # then fill in the two secrets
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-…`) with the `chat:write` scope, invited to the target channel |
 | `SAFEPROMPT_API_KEY` | *(optional)* [SafePrompt](https://safeprompt.dev) key for hosted injection screening; absent = heuristics-only |
 | `BRAVE_SEARCH_API_KEY` | *(optional)* Brave Search key for story enrichment; absent = enrichment falls back to in-corpus links |
+| `TINYFISH_API_KEY` | *(optional)* only when `search.provider: tinyfish` or the TinyFish fetch fallback is switched on |
 
 ## Usage
 
@@ -105,7 +106,7 @@ uv run cybersauce quarantine show <id>    # full signal detail (<id> = the QN fr
 uv run cybersauce quarantine release <id> # operator override: restore to vetted
 ```
 
-Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure, `4` MDX publish failure. On LLM/Slack failure nothing is marked reported, so the next hourly run retries the same items. On MDX failure (exit `4`) the Slack post already succeeded, so items ARE marked reported and are not retried — that digest just never reaches the website (backfill manually via `scripts/export_slack_history.py`). Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.
+Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure, `4` MDX publish failure. On LLM/Slack failure nothing is marked reported, so the next scheduled run retries the same items. On MDX failure (exit `4`) the Slack post already succeeded, so items ARE marked reported and are not retried — that digest just never reaches the website (backfill manually via `scripts/export_slack_history.py`). Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.
 
 ### Hermes / cron
 
@@ -171,7 +172,7 @@ uv run cybersauce inbox add https://some.blog
 
 ### Search and fetch providers (TinyFish)
 
-Both toggles are off by default; with them unset nothing changes. `search.provider: tinyfish` swaps Brave for TinySearch in enrichment and `discover --backfill` (needs `TINYFISH_API_KEY`; TinySearch has no recency filter, so only the downstream recency gate bounds result age). `enrichment.fetch_provider: native+tinyfish_fallback` retries a page through TinyFetch only after the native fetch fails (403, bot-block, timeout, non-HTML); the rescued text passes the same screen as any fetched page, and `enrichment.tinyfish_fetch_daily_budget` caps urls per UTC day.
+Both toggles are off in the shipped `config.yaml` (Brave search, native fetch only). `search.provider: tinyfish` swaps Brave for TinySearch in enrichment and `discover --backfill` (needs `TINYFISH_API_KEY`; TinySearch has no recency filter, so only the downstream recency gate bounds result age). `enrichment.fetch_provider: native+tinyfish_fallback` retries a page through TinyFetch only after the native fetch fails (403, bot-block, timeout, non-HTML); the rescued text passes the same screen as any fetched page, and `enrichment.tinyfish_fetch_daily_budget` caps urls per UTC day.
 
 A rescued page carries no outbound links — TinyFetch returns bare URLs with no anchor text or sentence — so it can inform the summary but can never supply a story's original source. That is why it is a fallback and not a replacement.
 

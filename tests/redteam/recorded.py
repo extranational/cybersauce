@@ -1,8 +1,10 @@
 """Offline replay of production SafePrompt verdicts.
 
 tests/conftest.py deletes SAFEPROMPT_API_KEY so the suite stays network-free.
-This stub replays what the hosted engine actually said, so an offline replay
-reproduces production behavior rather than a heuristics-only fiction.
+This stub replays what the hosted engine said, so an offline replay
+reproduces production behavior rather than a heuristics-only fiction. (In this
+public snapshot the recorded sample is synthetic; see
+scripts/make_synthetic_fixtures.py.)
 
 The recording and the config supply two different things, and this stub
 keeps them split exactly like the real engine does. The RECORDING supplies
