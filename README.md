@@ -4,7 +4,7 @@
 
 A cybersecurity news intelligence pipeline. It pulls ~80 sources (RSS, Mastodon, Reddit, X via Nitter, Tenable Connect, InfraTrust, WordPress, the CISA KEV catalog), screens every fetched item for prompt-injection content before any model sees it, triages and clusters stories with a cheap LLM pass, enriches the ones worth publishing by tracing each back to its original source, and posts a digest to Slack and to a static site as MDX. It also finds new sources on its own (from article links, web-search hits and inbox drops), has an LLM judge them against the existing corpus, and never adds one without a human approving it. Every subcommand runs once and exits, so a scheduler drives it.
 
-> **Snapshot.** This repository is a frozen public copy of a private system that runs in production. It is not maintained, and it is published for reading: no licence to reuse the code is granted. Company-specific names, infrastructure and captured feed content were removed or replaced throughout the history; the test fixtures are synthetic.
+> **Snapshot.** This repository is a frozen public copy of a private system that runs in production. It is not maintained. The code is available under the [MIT License](LICENSE). Company-specific names, infrastructure and captured feed content were removed or replaced throughout the history; the test fixtures are synthetic.
 
 ## Engineering highlights
 
@@ -193,3 +193,7 @@ uv run pytest
 ```
 
 Tests are network-free (fixtures + `httpx.MockTransport`, `pytest-asyncio`). Known caveat: Tenable Connect sits behind a Cloudflare challenge on some networks; if `fetch` shows it erroring persistently, set `enabled: false` on it in `sources.yaml`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

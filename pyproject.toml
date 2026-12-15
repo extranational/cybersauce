@@ -3,6 +3,8 @@ name = "cybersauce"
 version = "0.1.0"
 description = "Hourly cybersecurity intel digest: fetch feeds, dedupe, synthesize with an LLM, post to Slack"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "httpx[http2]>=0.27",
     "h2>=4.4.1",
