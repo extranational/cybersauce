@@ -2,6 +2,14 @@
 
 [![tests](https://github.com/extranational/cybersauce/actions/workflows/tests.yml/badge.svg)](https://github.com/extranational/cybersauce/actions/workflows/tests.yml)
 
+> [!WARNING]
+> **SafePrompt is shutting down.** [SafePrompt](https://safeprompt.dev/shutdown), the optional hosted second opinion in the security screen, no longer accepts new signups.
+>
+> - **From 20 December 2026** its API stops checking text and answers every request as safe, so it adds nothing to the screen.
+> - **From 5 January 2027** the API is switched off. CyberSauce then treats each SafePrompt call as an error: feed items fall back to heuristics-only screening, but pages fetched during enrichment are dropped, because that path fails closed.
+>
+> **Leave `SAFEPROMPT_API_KEY` unset**, or set `screen.safeprompt.enabled: false` in `config.yaml`. The heuristic screen runs on its own without it, and the test suite replays recorded verdicts, so it needs no key. If you want a hosted or local replacement, Meta's Prompt Guard 2 is an open model you can run yourself, and NVIDIA NeMo Guardrails and Guardrails AI are open-source frameworks with prompt-injection checks.
+
 A cybersecurity news intelligence pipeline. It pulls ~80 sources (RSS, Mastodon, Reddit, X via Nitter, Tenable Connect, InfraTrust, WordPress, the CISA KEV catalog), screens every fetched item for prompt-injection content before any model sees it, triages and clusters stories with a cheap LLM pass, enriches the ones worth publishing by tracing each back to its original source, and posts a digest to Slack and to a static site as MDX. It also finds new sources on its own (from article links, web-search hits and inbox drops), has an LLM judge them against the existing corpus, and never adds one without a human approving it. Every subcommand runs once and exits, so a scheduler drives it.
 
 > **Snapshot.** This repository is a frozen public copy of a private system that runs in production. It is not maintained. The code is available under the [MIT License](LICENSE). Company-specific names, infrastructure and captured feed content were removed or replaced throughout the history; the test fixtures are synthetic.
@@ -64,7 +72,7 @@ Defense-in-depth against indirect prompt injection (OWASP LLM01) in fetched cont
 
 - **Content segregation** (`src/cybersauce/segregation.py`): every LLM call is role-separated — trusted instructions in the `system` message, untrusted content sandwiched between randomized per-session delimiters in the `user` message. The delimiter string, forged marker syntax, and invisible/zero-width characters are stripped from untrusted content first. `synthesize()` rejects plain-string prompts outright, so no call site can bypass this.
 - **Heuristic screening** (`src/cybersauce/screen/heuristics.py`): hard signals (chat-template control tokens, forged delimiters, invisible-char payloads, non-http observation URLs) quarantine immediately; soft signals (injection phrases, role hijacks, encoding blobs, tag smuggling) are scored and only quarantine when ≥2 distinct signal classes cross the threshold — legitimate security journalism quotes attacks all the time, so one class alone never quarantines. Titles weigh half. Oversized `raw_html` is truncated to the scanned prefix — no unscanned bytes ever flow downstream. Tune via `screen.heuristics` in `config.yaml` (incl. `allow_patterns` for false-positive suppression).
-- **SafePrompt** (`src/cybersauce/screen/safeprompt.py`): optional hosted second opinion (pattern + semantic analysis). Requires `SAFEPROMPT_API_KEY`; degrades gracefully (heuristics-only) when absent or unreachable — the cron pipeline never breaks on it. An "unsafe" verdict is a soft signal, not a death sentence.
+- **SafePrompt** (`src/cybersauce/screen/safeprompt.py`): optional hosted second opinion (pattern + semantic analysis). **The service is shutting down; see the notice at the top.** Requires `SAFEPROMPT_API_KEY`; degrades gracefully (heuristics-only) when absent or unreachable — the cron pipeline never breaks on it. An "unsafe" verdict is a soft signal, not a death sentence.
 - **Quarantine**: flagged rows get `status='quarantined'`, invisible to reports/curation, with the full signal trail recorded in `screen_verdicts`. Review and restore via `cybersauce quarantine list/show/release`. Kill switch: `screen.enabled: false` in `config.yaml`.
 - **Output validation**: untrusted-derived text is neutralized at the render boundary (`pipeline/render.py`) — Slack mrkdwn control chars are escaped, links are limited to absolute http(s), and a final `sanitize_links` pass on the assembled report (post-assembly-LLM) drops any link token that isn't clean http(s) before it reaches Slack. `mdx.validate` then rejects unescaped MDX, non-http(s) links, fabricated URLs, and malformed frontmatter before anything is published.
 
@@ -81,7 +89,7 @@ cp .env.example .env    # then fill in the two secrets
 |---|---|
 | `OPENROUTER_API_KEY` | OpenRouter key; models are set in `config.yaml` (`model:`, optional `curation.model:`) |
 | `SLACK_BOT_TOKEN` | Slack bot token (`xoxb-…`) with the `chat:write` scope, invited to the target channel |
-| `SAFEPROMPT_API_KEY` | *(optional)* [SafePrompt](https://safeprompt.dev) key for hosted injection screening; absent = heuristics-only |
+| `SAFEPROMPT_API_KEY` | *(leave unset)* [SafePrompt](https://safeprompt.dev/shutdown) is shutting down (see the notice at the top); absent = heuristics-only |
 | `BRAVE_SEARCH_API_KEY` | *(optional)* Brave Search key for story enrichment; absent = enrichment falls back to in-corpus links |
 | `TINYFISH_API_KEY` | *(optional)* only when `search.provider: tinyfish` or the TinyFish fetch fallback is switched on |
 
