@@ -431,6 +431,19 @@ async def test_fetch_all_collects_errors_and_skips():
     assert len(errors) == 1 and errors[0].startswith("Bad:")
 
 
+async def test_fetch_all_names_errors_that_carry_no_message():
+    """httpx timeouts stringify to an empty message; the error line must still
+    say what went wrong instead of ending at the source name."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("", request=request)
+
+    sources = [Source(name="Slow", type="rss", url="https://slow.example/feed")]
+    async with make_client(handler) as client:
+        _, errors = await fetch_all(sources, make_config(), client)
+    assert errors == ["Slow: ReadTimeout"]
+
+
 async def test_fetch_all_serializes_same_host():
     """Two sources on one host must never overlap in flight."""
     import asyncio

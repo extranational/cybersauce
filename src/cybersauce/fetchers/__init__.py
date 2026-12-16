@@ -79,7 +79,8 @@ async def fetch_all(
             try:
                 items.extend(await FETCHERS[source.type](source, config, client))
             except Exception as e:
-                errors.append(f"{source.name}: {e}")
+                # Timeouts stringify to "", so fall back to the exception type.
+                errors.append(f"{source.name}: {str(e) or type(e).__name__}")
 
     await asyncio.gather(*(run(s) for s in active))
     return items, errors
