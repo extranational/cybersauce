@@ -24,6 +24,8 @@ Most work followed the same loop: a written design (`docs/superpowers/specs/`), 
 
 ## Run it locally
 
+Needs [uv](https://docs.astral.sh/uv/getting-started/installation/), which also installs Python 3.11+ if you don't have it.
+
 ```
 uv sync
 cp .env.example .env          # OPENROUTER_API_KEY (needed even for --dry-run); SLACK_BOT_TOKEN to post
@@ -32,6 +34,8 @@ uv run pytest                     # the full suite; no network, no secrets
 ```
 
 The shipped `config.yaml` uses placeholders for the Slack channel and leaves site publishing off.
+
+Some feeds block or rate-limit some networks (Reddit often answers 404 or 429, arXiv 403; Tenable Connect sits behind a Cloudflare challenge). `fetch` prints a line for each failing source and the run carries on without it. Set `enabled: false` on a source in `sources.yaml` if it fails every time from where you run it.
 
 ## Architecture
 
@@ -81,6 +85,14 @@ cp .env.example .env    # then fill in the two secrets
 | `BRAVE_SEARCH_API_KEY` | *(optional)* Brave Search key for story enrichment; absent = enrichment falls back to in-corpus links |
 | `TINYFISH_API_KEY` | *(optional)* only when `search.provider: tinyfish` or the TinyFish fetch fallback is switched on |
 
+### Slack
+
+Only needed to post; `--dry-run` prints the digest instead.
+
+1. Create a Slack app with the `chat:write` bot scope, install it to your workspace, and invite it to the channel that should get the digests. Slack's [app quickstart](https://docs.slack.dev/app-management/quickstart-app-settings/) covers each step.
+2. Put the app's bot token (`xoxb-…`) in `.env` as `SLACK_BOT_TOKEN`.
+3. Put the channel's ID (it starts with `C`) in `config.yaml` as `slack_channel`.
+
 ## Usage
 
 ```
@@ -108,13 +120,22 @@ uv run cybersauce quarantine release <id> # operator override: restore to vetted
 
 Exit codes: `0` success or quiet period, `1` config error, `2` LLM failure, `3` Slack failure, `4` MDX publish failure. On LLM/Slack failure nothing is marked reported, so the next scheduled run retries the same items. On MDX failure (exit `4`) the Slack post already succeeded, so items ARE marked reported and are not retried — that digest just never reaches the website (backfill manually via `scripts/export_slack_history.py`). Items older than `report_freshness_hours` (48h default) are expired instead of reported — a post-outage digest covers only fresh news.
 
-### Hermes / cron
+### Scheduling
 
 | Cadence | Command |
 |---|---|
-| every 2-3h | `uv run --directory <repo root> cybersauce run` |
-| daily | `uv run --directory <repo root> cybersauce discover` |
-| daily, after discover | `uv run --directory <repo root> cybersauce curate` |
+| every 2-3h | `cybersauce run` |
+| daily | `cybersauce discover` |
+| daily, after discover | `cybersauce curate` |
+
+For example, as a crontab (`crontab -e`). Use the full path to `uv` (`which uv`), since cron runs with a minimal `PATH`:
+
+```
+0 */3 * * *  /home/you/.local/bin/uv run --directory /path/to/cybersauce cybersauce run
+30 6 * * *   /home/you/.local/bin/uv run --directory /path/to/cybersauce cybersauce discover && /home/you/.local/bin/uv run --directory /path/to/cybersauce cybersauce curate
+```
+
+Overlapping runs don't double-post: the report, discover and curate steps each take a lock in the database, and a second copy skips its step.
 
 ## Adding a source
 
@@ -192,7 +213,7 @@ sqlite3 state/cybersauce.db "select status, count(*) from items group by status"
 uv run pytest
 ```
 
-Tests are network-free (fixtures + `httpx.MockTransport`, `pytest-asyncio`). Known caveat: Tenable Connect sits behind a Cloudflare challenge on some networks; if `fetch` shows it erroring persistently, set `enabled: false` on it in `sources.yaml`.
+Tests are network-free (fixtures + `httpx.MockTransport`, `pytest-asyncio`).
 
 ## License
 
